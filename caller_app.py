@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "BTC 15m Caller"
-APP_VERSION = "2.0.2"                    # stamped from the git tag by the release build
+APP_VERSION = "2.1.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -426,10 +426,10 @@ class SettingsDialog(QDialog):
                 self.widgets[key] = (kind, ed)
                 form.addRow(label, ed)
             if tab == "Trading":
-                note = QLabel("Live trading needs PM_US_KEY and PM_US_SECRET Windows environment "
-                              "variables (API key from polymarket.us/developer). Keys are never "
-                              "stored in settings. Both 'Dry run' off and 'Live execution' on are "
-                              "required to trade.")
+                note = QLabel("API key (PM_US_KEY + PM_US_SECRET Windows environment variables, "
+                              "from polymarket.us/developer) gives an instant live order book. "
+                              f"Key found: {'YES' if eng.PM_AUTHED else 'no'}. Keys are never stored "
+                              "in settings. Trading still needs 'Dry run' off AND 'Live execution' on.")
                 note.setWordWrap(True)
                 note.setObjectName("dim")
                 form.addRow(note)
@@ -677,7 +677,7 @@ class MainWindow(QMainWindow):
         self.kv_model = KV(["σ 1-min", "Z", "P(win)", "Signals", "Status"])
         c2.lay.addWidget(self.kv_model)
         c3 = Card("Order book (Up)")
-        self.kv_book = KV(["Bid", "Ask", "Spread", "Imbalance", "Market"])
+        self.kv_book = KV(["Bid", "Ask", "Spread", "Imbalance", "Feed"])
         c3.lay.addWidget(self.kv_book)
         c4 = Card("Results")
         self.kv_stats = KV(["Wins / Losses", "Win rate", "Paper P&L", "Today", "Log"])
@@ -829,7 +829,14 @@ class MainWindow(QMainWindow):
         imb = bk.get("imbalance")
         self.kv_book.set("Imbalance", fmt(imb, "{:+.2f}"),
                          (MINT if imb > 0 else PINK) if imb is not None else None)
-        self.kv_book.set("Market", (bk.get("state") or "—").replace("MARKET_STATE_", ""))
+        if s.get("book_live"):
+            feed, fcol = "LIVE (instant)", MINT
+        elif bk:
+            age = bk.get("age")
+            feed, fcol = (f"polled {age:.0f}s ago" if age is not None else "polled"), GOLD
+        else:
+            feed, fcol = "—", None
+        self.kv_book.set("Feed", feed, fcol)
         wr = s.get("win_rate")
         self.kv_stats.set("Wins / Losses", f"{s.get('wins', 0)} / {s.get('losses', 0)}")
         self.kv_stats.set("Win rate", fmt(wr, "{:.1%}"),

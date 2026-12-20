@@ -134,7 +134,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.0.2"
+BOT_VERSION = "2.1.0"
 
 
 def _data_dir() -> str:
@@ -580,10 +580,41 @@ def parse_levels(levels: Any, descending: bool) -> list[tuple[float, float]]:
     return out
 
 
+def book_from_marketdata(md: dict) -> Book:
+    """Order book from a REST book response or a live-stream marketData message."""
+    bids = parse_levels(md.get("bids"), descending=True)[:BOOK_LEVELS]
+    asks = parse_levels(md.get("offers") or md.get("asks"), descending=False)[:BOOK_LEVELS]
+    b = Book(state=str(md.get("state") or ""), ts=now())
+    if bids:
+        b.best_bid = bids[0][0]
+        b.bid_vol = sum(q for _, q in bids)
+        b.max_bid_lvl = max(q for _, q in bids)
+        b.avg_bid_lvl = b.bid_vol / len(bids)
+    if asks:
+        b.best_ask = asks[0][0]
+        b.ask_vol = sum(q for _, q in asks)
+        b.max_ask_lvl = max(q for _, q in asks)
+        b.avg_ask_lvl = b.ask_vol / len(asks)
+    return b
+
+
+def _env(*names: str) -> Optional[str]:
+    for n in names:
+        v = os.environ.get(n)
+        if v and v.strip():
+            return v.strip()
+    return None
+
+
+KEY_ENV_NAMES = ("PM_US_KEY", "POLYMARKET_KEY_ID", "POLYMARKET_US_KEY_ID", "PM_US_KEY_ID")
+SECRET_ENV_NAMES = ("PM_US_SECRET", "POLYMARKET_SECRET_KEY", "POLYMARKET_US_SECRET_KEY", "PM_US_SECRET_KEY")
+
+
 class PolyUS:
     def __init__(self) -> None:
-        key = os.environ.get("PM_US_KEY") or os.environ.get("POLYMARKET_KEY_ID")
-        secret = os.environ.get("PM_US_SECRET") or os.environ.get("POLYMARKET_SECRET_KEY")
+        key = _env(*KEY_ENV_NAMES)
+        secret = _env(*SECRET_ENV_NAMES)
+        self.key, self.secret = key, secret
         self.authed = bool(key and secret)
         self.client = PolymarketUS(key_id=key, secret_key=secret, timeout=8.0, max_retries=1) \
             if self.authed else PolymarketUS(timeout=8.0, max_retries=1)
@@ -724,6 +755,9 @@ class PolyUS:
         return s
 
     # ---- order book ----
+    def book_from_marketdata(self, md: dict) -> Book:
+        return book_from_marketdata(md)
+
     def book(self, slug: str) -> Optional[Book]:
         if self.cooling():
             return None
@@ -736,19 +770,7 @@ class PolyUS:
             log(f"book {slug} failed: {err_text(e)}")
             return None
         md = dget(r, "marketData", default=r) or {}
-        bids = parse_levels(md.get("bids"), descending=True)[:BOOK_LEVELS]
-        asks = parse_levels(md.get("offers") or md.get("asks"), descending=False)[:BOOK_LEVELS]
-        b = Book(state=str(md.get("state") or ""), ts=now())
-        if bids:
-            b.best_bid = bids[0][0]
-            b.bid_vol = sum(q for _, q in bids)
-            b.max_bid_lvl = max(q for _, q in bids)
-            b.avg_bid_lvl = b.bid_vol / len(bids)
-        if asks:
-            b.best_ask = asks[0][0]
-            b.ask_vol = sum(q for _, q in asks)
-            b.max_ask_lvl = max(q for _, q in asks)
-            b.avg_ask_lvl = b.ask_vol / len(asks)
+        b = book_from_marketdata(md)
         return b
 
     def official_settlement(self, slug: str) -> Optional[float]:
@@ -828,6 +850,7 @@ class Round:
     fill_px: Optional[float] = None
     finalized: bool = False
     disc_task: Any = None
+    book_live: bool = False
     book_task: Any = None
 
 
@@ -1215,7 +1238,9 @@ def build_snapshot(rd: Round, feeds: SpotFeeds, stats: Stats, sec_left: float) -
         "spot": spot, "avg60": feeds.rolling60(), "feeds": feeds.sources(),
         "sigma_1m": rd.sigma_1m, "z": rd.z, "p_win": rd.p_win, "signals": rd.signals,
         "book": None if not bk else {"bid": bk.best_bid, "ask": bk.best_ask, "spread": bk.spread,
-                                     "imbalance": bk.imbalance, "state": bk.state},
+                                     "imbalance": bk.imbalance, "state": bk.state,
+                                     "age": now() - bk.ts if bk.ts else None},
+        "book_live": rd.book_live,
         "state": rd.state, "skip_reason": rd.skip_reason, "gates": gate_status(rd),
         "call_dir": rd.call_dir, "call_kind": rd.call_kind, "call": dict(rd.call_snapshot),
         "advisor": rd.advisor, "wins": stats.wins, "losses": stats.losses,
@@ -1276,6 +1301,92 @@ async def sampler(feeds: SpotFeeds) -> None:
         await asyncio.sleep(1.0 - (now() % 1.0) + 0.01)
 
 
+# =============================================================================
+# LIVE ORDER BOOK (Polymarket US market-data WebSocket; needs an API key, read-only use)
+# =============================================================================
+BOOK_WS_URL = "wss://api.polymarket.us"
+BOOK_WS_PATH = "/v1/ws/markets"
+
+
+class BookStream:
+    def __init__(self) -> None:
+        self.want: Optional[str] = None      # slug the engine wants
+        self.slug: Optional[str] = None      # slug currently subscribed
+        self.book: Optional[Book] = None
+        self.ts = 0.0
+        self.connected = False
+        self.updates = 0
+
+    def fresh_for(self, slug: Optional[str], max_age: float = 20.0) -> Optional[Book]:
+        if self.connected and self.book is not None and slug and self.slug == slug \
+                and now() - self.ts <= max_age:
+            return self.book
+        return None
+
+
+async def book_stream_loop(bs: BookStream, pm: PolyUS) -> None:
+    if not pm.authed:
+        log("Live order book needs a Polymarket US API key - polling the book instead")
+        return
+    try:
+        from websockets.asyncio.client import connect as ws_connect
+        from polymarket_us.auth import create_auth_headers
+    except Exception as e:
+        log(f"Live order book unavailable ({err_text(e)}) - polling instead")
+        return
+    backoff, n = 2.0, 0
+    while True:
+        if not bs.want:
+            await asyncio.sleep(1)
+            continue
+        try:
+            headers = create_auth_headers(pm.key, pm.secret, "GET", BOOK_WS_PATH)
+            async with ws_connect(BOOK_WS_URL + BOOK_WS_PATH, additional_headers=headers,
+                                  ping_interval=20, ping_timeout=20, open_timeout=15,
+                                  max_size=2**22) as ws:
+                bs.connected, bs.slug, backoff = True, None, 2.0
+                log("Polymarket live order book: connected (instant updates)")
+                rid = None
+                while True:
+                    if bs.want != bs.slug:
+                        if rid:
+                            await ws.send(json.dumps({"unsubscribe": {"requestId": rid}}))
+                        n += 1
+                        rid = f"book-{n}"
+                        await ws.send(json.dumps({"subscribe": {
+                            "requestId": rid, "subscriptionType": "SUBSCRIPTION_TYPE_MARKET_DATA",
+                            "marketSlugs": [bs.want]}}))
+                        bs.slug, bs.book = bs.want, None
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), 1.0)
+                    except asyncio.TimeoutError:
+                        continue
+                    try:
+                        msg = json.loads(raw)
+                    except (ValueError, TypeError):
+                        continue
+                    md = msg.get("marketData") if isinstance(msg, dict) else None
+                    if isinstance(md, dict):
+                        if (md.get("marketSlug") or bs.slug) == bs.slug:
+                            bs.book, bs.ts = book_from_marketdata(md), now()
+                            bs.updates += 1
+                    elif isinstance(msg, dict) and msg.get("error"):
+                        log(f"live order book error: {str(msg.get('error'))[:120]}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            msg = err_text(e)
+            if "401" in msg or "403" in msg:
+                log(f"Live order book refused ({msg}) - check your API key; polling instead for 5 min")
+                bs.connected = False
+                await asyncio.sleep(300)
+                continue
+            log(f"live order book disconnected ({msg}); reconnecting in {backoff:.0f}s")
+        bs.connected = False
+        await asyncio.sleep(backoff)
+        backoff = min(backoff * 2, 60.0)
+
+
 async def discover_task(rd: Round, pm: PolyUS, feeds: SpotFeeds) -> None:
     try:
         if rd.slug is None:
@@ -1314,7 +1425,7 @@ async def book_task(rd: Round, pm: PolyUS) -> None:
         log(f"order book error: {type(e).__name__}: {e}")
 
 
-async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats) -> None:
+async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats, bs: Optional[BookStream] = None) -> None:
     global DASHBOARD_ACTIVE, SNAPSHOT
     w_start, w_end = window_bounds(now())
     rd = Round(w_start, w_end)
@@ -1338,9 +1449,18 @@ async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats) -> None:
                     and t - rd.last_discovery >= DISCOVERY_RETRY_SEC:
                 rd.last_discovery = t
                 rd.disc_task = asyncio.create_task(discover_task(rd, pm, feeds))
+            live = None
+            if bs is not None:
+                bs.want = rd.slug
+                live = bs.fresh_for(rd.slug)
+            if live is not None:
+                rd.book = live
+                rd.book_live = True
+            else:
+                rd.book_live = False
             poll = BOOK_POLL_FAST_SEC if (sec_left <= EVAL_MAX_SEC_LEFT + 30 or rd.call_dir) \
                 else BOOK_POLL_SLOW_SEC
-            if rd.slug and (rd.book_task is None or rd.book_task.done()) \
+            if live is None and rd.slug and (rd.book_task is None or rd.book_task.done()) \
                     and t - rd.last_book >= poll and not pm.cooling():
                 rd.last_book = t
                 rd.book_task = asyncio.create_task(book_task(rd, pm))
@@ -1368,7 +1488,7 @@ async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats) -> None:
             log_exception("engine loop")
             if not GUI_MODE:
                 traceback.print_exc()
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.5)
 
 
 def load_history() -> None:
@@ -1413,7 +1533,9 @@ async def main() -> None:
     restore_stats(stats)
     tasks = [asyncio.create_task(ws_loop(n, u, s, p, feeds)) for n, u, s, p in FEEDS_CFG]
     tasks.append(asyncio.create_task(sampler(feeds)))
-    tasks.append(asyncio.create_task(engine(feeds, pm, stats)))
+    bs = BookStream()
+    tasks.append(asyncio.create_task(book_stream_loop(bs, pm)))
+    tasks.append(asyncio.create_task(engine(feeds, pm, stats, bs)))
     await asyncio.gather(*tasks)
 
 
