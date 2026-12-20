@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+settings.json
+settings.json.tmp
+btc_15m_calls_log.csv
+app_errors.log
+*.part
