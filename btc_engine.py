@@ -141,7 +141,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.3.0"
+BOT_VERSION = "2.3.1"
 
 
 def _data_dir() -> str:
@@ -198,6 +198,9 @@ def load_settings() -> list[str]:
                 g[k] = float(v) if isinstance(default, float) else v
             else:
                 notes.append(f"settings.json: {k}={v!r} has wrong type, keeping {default!r}")
+    # "" means "this app's folder": never let a reload leave the log folder blank
+    g["LOG_DIR"] = os.environ.get("PM_LOG_DIR") or g.get("LOG_DIR") or SCRIPT_DIR
+    g["CSV_PATH"] = os.path.join(g["LOG_DIR"], "btc_15m_calls_log.csv")
     added = [k for k in SETTING_KEYS if k not in data]
     added += [k for k in LAUNCHER_DEFAULTS if k not in data]
     if added:
@@ -1300,7 +1303,7 @@ PRICE_REC = PriceRecorder()
 # CSV + RESOLUTION
 # =============================================================================
 def ensure_csv() -> None:
-    os.makedirs(LOG_DIR, exist_ok=True)
+    os.makedirs(os.path.dirname(CSV_PATH) or SCRIPT_DIR, exist_ok=True)
     header = ",".join(CSV_FIELDS)
     try:
         with open(CSV_PATH, "r", encoding="utf-8", newline="") as f:
