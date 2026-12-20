@@ -125,7 +125,8 @@ EXIT_IF_BID_ABOVE_P = 0.03         # ... or if the bid exceeds P_win by this muc
 
 # Feeds / polling
 SPOT_STALE_SEC = 5.0
-BOOK_POLL_SEC = 2.0
+BOOK_POLL_FAST_SEC = 3.0         # order book refresh while calls/advice matter (last ~5 min)
+BOOK_POLL_SLOW_SEC = 15.0        # order book refresh earlier in the round
 DISCOVERY_RETRY_SEC = 10.0
 DASHBOARD_SEC = 5.0
 HISTORY_SEC = 1500                 # keep 25 min of 1s prices
@@ -133,7 +134,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.0.1"
+BOT_VERSION = "2.0.2"
 
 
 def _data_dir() -> str:
@@ -161,7 +162,8 @@ SETTING_KEYS = [
     "MIN_CUSHION_OFFICIAL", "MIN_CUSHION_ESTIMATED", "ESTIMATED_STRIKE_EXTRA_P",
     "MOMENTUM_REVERSAL_SIGMAS", "EMA_FAST", "EMA_SLOW", "EMA_BAR_SEC", "BOOK_LEVELS",
     "BOOK_MIN_IMBALANCE", "BOOK_WALL_MULT", "MIN_SIGNALS", "TAKER_FEE_COEF", "MIN_NET_EDGE",
-    "EXIT_IF_P_BELOW", "EXIT_IF_BID_ABOVE_P", "BOOK_POLL_SEC", "DASHBOARD_SEC", "LOG_DIR",
+    "EXIT_IF_P_BELOW", "EXIT_IF_BID_ABOVE_P", "BOOK_POLL_FAST_SEC", "BOOK_POLL_SLOW_SEC",
+    "DASHBOARD_SEC", "LOG_DIR",
 ]
 LAUNCHER_DEFAULTS: dict = {}
 
@@ -345,6 +347,18 @@ def ema(values: list[float], n: int) -> Optional[float]:
     return e
 
 
+def err_text(e: Exception) -> str:
+    """Short readable error: no HTML pages dumped into the log."""
+    name = type(e).__name__
+    if "RateLimit" in name or getattr(e, "status_code", None) == 429:
+        return "rate limited by Polymarket (HTTP 429)"
+    text = str(e)
+    if "<html" in text.lower() or "<!doctype" in text.lower():
+        code = getattr(e, "status_code", None)
+        text = f"HTTP {code} error page" if code else "error page returned"
+    return f"{name}: {text.strip().splitlines()[0][:100] if text.strip() else ''}"
+
+
 def log(msg: str) -> None:
     line = f"[{utc_str(now())}Z] {msg}"
     EVENTS.append(line)
@@ -470,7 +484,7 @@ async def ws_loop(name: str, url: str, sub: dict, parse, feeds: SpotFeeds) -> No
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            log(f"{name}: disconnected ({type(e).__name__}: {str(e)[:80]}); retry in {backoff:.0f}s")
+            log(f"{name}: disconnected ({err_text(e)}); retry in {backoff:.0f}s")
         await asyncio.sleep(backoff)
         backoff = min(backoff * 2, 30.0)
 
@@ -574,6 +588,24 @@ class PolyUS:
         self.client = PolymarketUS(key_id=key, secret_key=secret, timeout=8.0, max_retries=1) \
             if self.authed else PolymarketUS(timeout=8.0, max_retries=1)
         self.series_id: Optional[int] = None
+        self.cooldown_until = 0.0
+        self.cooldown_len = 0.0
+
+    # ---- rate-limit handling: one 429 pauses ALL Polymarket calls, doubling each time ----
+    def cooling(self) -> bool:
+        return now() < self.cooldown_until
+
+    def _hit(self, e: Exception) -> bool:
+        if "RateLimit" in type(e).__name__ or getattr(e, "status_code", None) == 429:
+            self.cooldown_len = min(max(self.cooldown_len * 2, 30.0), 300.0)
+            self.cooldown_until = now() + self.cooldown_len
+            log(f"Polymarket rate limit hit - pausing Polymarket requests for {self.cooldown_len:.0f}s")
+            return True
+        return False
+
+    def _ok(self) -> None:
+        if self.cooldown_len and not self.cooling():
+            self.cooldown_len = max(0.0, self.cooldown_len / 2 - 15)
 
     # ---- discovery ----
     def _series_id(self) -> Optional[int]:
@@ -585,7 +617,8 @@ class PolyUS:
                         self.series_id = int(s["id"])
                         break
             except Exception as e:
-                log(f"series lookup failed: {type(e).__name__}: {str(e)[:80]}")
+                if not self._hit(e):
+                    log(f"series lookup failed: {err_text(e)}")
         return self.series_id
 
     @staticmethod
@@ -622,7 +655,9 @@ class PolyUS:
                     if any(self._matches(e, w_start, w_end) for e in evs):
                         break
             except Exception as e:
-                log(f"discovery call failed: {type(e).__name__}: {str(e)[:80]}")
+                if self._hit(e):
+                    break
+                log(f"discovery call failed: {err_text(e)}")
         return events
 
     @staticmethod
@@ -648,6 +683,8 @@ class PolyUS:
 
     def discover(self, w_start: int, w_end: int) -> Optional[dict]:
         """Return {'slug', 'event', 'market', 'strike'} for the current window, or None."""
+        if self.cooling():
+            return None
         override = os.environ.get("PM_MARKET_SLUG")
         if override:
             detail = self.market_detail(override)
@@ -659,17 +696,22 @@ class PolyUS:
             m = self._pick_up_market(ev)
             if not m:
                 continue
-            detail = self.market_detail(m["slug"]) or m
-            strike = extract_strike(detail) or extract_strike(m) or extract_strike(ev)
+            strike = extract_strike(m) or extract_strike(ev)    # events already carry priceToBeat
+            detail = m if strike else (self.market_detail(m["slug"]) or m)
+            strike = strike or extract_strike(detail)
             return {"slug": m["slug"], "event": ev, "market": detail, "strike": strike}
         return None
 
     def market_detail(self, slug: str) -> Optional[dict]:
+        if self.cooling():
+            return None
         try:
             r = self.client.markets.retrieve_by_slug(slug)
             return (r or {}).get("market") or r
         except Exception as e:
-            log(f"market detail {slug} failed: {type(e).__name__}: {str(e)[:80]}")
+            if self._hit(e):
+                return None
+            log(f"market detail {slug} failed: {err_text(e)}")
             return None
 
     def refresh_strike(self, slug: str, event_slug: Optional[str]) -> Optional[float]:
@@ -683,10 +725,15 @@ class PolyUS:
 
     # ---- order book ----
     def book(self, slug: str) -> Optional[Book]:
+        if self.cooling():
+            return None
         try:
             r = self.client.markets.book(slug)
+            self._ok()
         except Exception as e:
-            log(f"book {slug} failed: {type(e).__name__}: {str(e)[:80]}")
+            if self._hit(e):
+                return None
+            log(f"book {slug} failed: {err_text(e)}")
             return None
         md = dget(r, "marketData", default=r) or {}
         bids = parse_levels(md.get("bids"), descending=True)[:BOOK_LEVELS]
@@ -702,20 +749,16 @@ class PolyUS:
             b.ask_vol = sum(q for _, q in asks)
             b.max_ask_lvl = max(q for _, q in asks)
             b.avg_ask_lvl = b.ask_vol / len(asks)
-        if b.best_bid is None or b.best_ask is None:  # fall back to BBO endpoint
-            try:
-                bbo = dget(self.client.markets.bbo(slug), "marketData", default={}) or {}
-                b.best_bid = b.best_bid if b.best_bid is not None else to_float(bbo.get("bestBid"))
-                b.best_ask = b.best_ask if b.best_ask is not None else to_float(bbo.get("bestAsk"))
-            except Exception:
-                pass
         return b
 
     def official_settlement(self, slug: str) -> Optional[float]:
+        if self.cooling():
+            return None
         try:
             r = self.client.markets.settlement(slug)
             return to_float((r or {}).get("settlement"))
-        except Exception:
+        except Exception as e:
+            self._hit(e)
             return None
 
     # ---- orders (live mode only) ----
@@ -750,7 +793,7 @@ class PolyUS:
         try:
             self.client.orders.cancel(order_id, {"marketSlug": slug})
         except Exception as e:
-            log(f"cancel {order_id} failed: {type(e).__name__}: {str(e)[:80]}")
+            log(f"cancel {order_id} failed: {err_text(e)}")
 
 
 # =============================================================================
@@ -1295,8 +1338,10 @@ async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats) -> None:
                     and t - rd.last_discovery >= DISCOVERY_RETRY_SEC:
                 rd.last_discovery = t
                 rd.disc_task = asyncio.create_task(discover_task(rd, pm, feeds))
+            poll = BOOK_POLL_FAST_SEC if (sec_left <= EVAL_MAX_SEC_LEFT + 30 or rd.call_dir) \
+                else BOOK_POLL_SLOW_SEC
             if rd.slug and (rd.book_task is None or rd.book_task.done()) \
-                    and t - rd.last_book >= BOOK_POLL_SEC:
+                    and t - rd.last_book >= poll and not pm.cooling():
                 rd.last_book = t
                 rd.book_task = asyncio.create_task(book_task(rd, pm))
 
