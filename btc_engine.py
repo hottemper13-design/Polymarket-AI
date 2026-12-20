@@ -133,7 +133,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.0.0"
+BOT_VERSION = "2.0.1"
 
 
 def _data_dir() -> str:
@@ -358,6 +358,15 @@ GUI_MODE = False                 # set True by the desktop app: no terminal dash
 SNAPSHOT: dict = {}              # latest state for the app window (replaced every second)
 HISTORY: deque = deque(maxlen=500)   # resolved rounds (CSV rows) for the app's history view
 LISTENERS: list = []             # callables(kind, title, body) for alerts: call / exit / result
+
+
+def log_exception(where: str) -> None:
+    """Write a full traceback to app_errors.log next to settings.json."""
+    try:
+        with open(os.path.join(SCRIPT_DIR, "app_errors.log"), "a", encoding="utf-8") as f:
+            f.write(f"[{utc_str(now())}Z] {where}\n{traceback.format_exc()}\n")
+    except Exception:
+        pass
 
 
 def notify(kind: str, title: str, body: str) -> None:
@@ -775,6 +784,8 @@ class Round:
     fill_qty: int = 0
     fill_px: Optional[float] = None
     finalized: bool = False
+    disc_task: Any = None
+    book_task: Any = None
 
 
 class Stats:
@@ -991,9 +1002,18 @@ def advise(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
 # =============================================================================
 def ensure_csv() -> None:
     os.makedirs(LOG_DIR, exist_ok=True)
-    if not os.path.exists(CSV_PATH):
+    header = ",".join(CSV_FIELDS)
+    try:
+        with open(CSV_PATH, "r", encoding="utf-8", newline="") as f:
+            body = f.read()
+    except OSError:
+        body = None
+    if body is None or not body.strip():
         with open(CSV_PATH, "w", newline="", encoding="utf-8") as f:
             csv.DictWriter(f, fieldnames=CSV_FIELDS).writeheader()
+    elif not body.lstrip("\ufeff").startswith(header.split(",")[0] + ","):
+        with open(CSV_PATH, "w", newline="", encoding="utf-8") as f:   # header was missing
+            f.write(header + "\r\n" + body)
 
 
 def write_csv(row: dict) -> None:
@@ -1213,6 +1233,44 @@ async def sampler(feeds: SpotFeeds) -> None:
         await asyncio.sleep(1.0 - (now() % 1.0) + 0.01)
 
 
+async def discover_task(rd: Round, pm: PolyUS, feeds: SpotFeeds) -> None:
+    try:
+        if rd.slug is None:
+            info = await asyncio.wait_for(asyncio.to_thread(pm.discover, rd.w_start, rd.w_end), 60)
+            if info:
+                rd.slug = info["slug"]
+                rd.event_slug = (info.get("event") or {}).get("slug")
+                if info.get("strike"):
+                    rd.strike, rd.strike_type = round(info["strike"], 2), "OFFICIAL"
+                log(f"Market: {rd.slug}  strike={rd.strike} [{rd.strike_type}]")
+            else:
+                log("No Polymarket US market found for this round yet - retrying")
+        elif rd.strike_type != "OFFICIAL":
+            st = await asyncio.wait_for(asyncio.to_thread(pm.refresh_strike, rd.slug, rd.event_slug), 30)
+            if st:
+                rd.strike, rd.strike_type = round(st, 2), "OFFICIAL"
+                log(f"Official strike received: {rd.strike}")
+        if rd.strike_type != "OFFICIAL" and now() >= rd.w_start + 2:
+            est = feeds.avg(rd.w_start - 60, rd.w_start, min_n=50)
+            if est is not None and rd.strike_type != "ESTIMATED":
+                rd.strike, rd.strike_type = est, "ESTIMATED"
+                log(f"Strike ESTIMATED from own 60s average: {est}")
+    except asyncio.TimeoutError:
+        log("Polymarket lookup timed out - retrying")
+    except Exception as e:
+        log(f"discovery error: {type(e).__name__}: {e}")
+        log_exception("discovery")
+
+
+async def book_task(rd: Round, pm: PolyUS) -> None:
+    try:
+        b = await asyncio.wait_for(asyncio.to_thread(pm.book, rd.slug), 20)
+        if b:
+            rd.book = b
+    except Exception as e:
+        log(f"order book error: {type(e).__name__}: {e}")
+
+
 async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats) -> None:
     global DASHBOARD_ACTIVE, SNAPSHOT
     w_start, w_end = window_bounds(now())
@@ -1230,43 +1288,30 @@ async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats) -> None:
                 log(f"New round {utc_str(ws_)[11:16]}-{utc_str(we_)[11:16]} UTC")
             sec_left = rd.w_end - t
 
-            # discovery / strike
-            if (rd.slug is None or rd.strike_type != "OFFICIAL") and t - rd.last_discovery >= DISCOVERY_RETRY_SEC:
+            # discovery / strike and order book run as background tasks so a slow or
+            # failing network call can never freeze the loop (or the app window)
+            need_disc = rd.slug is None or rd.strike_type != "OFFICIAL"
+            if need_disc and (rd.disc_task is None or rd.disc_task.done()) \
+                    and t - rd.last_discovery >= DISCOVERY_RETRY_SEC:
                 rd.last_discovery = t
-                if rd.slug is None:
-                    info = await asyncio.to_thread(pm.discover, rd.w_start, rd.w_end)
-                    if info:
-                        rd.slug = info["slug"]
-                        rd.event_slug = (info.get("event") or {}).get("slug")
-                        if info.get("strike"):
-                            rd.strike, rd.strike_type = round(info["strike"], 2), "OFFICIAL"
-                        log(f"Market: {rd.slug}  strike={rd.strike} [{rd.strike_type}]")
-                elif rd.slug:
-                    s = await asyncio.to_thread(pm.refresh_strike, rd.slug, rd.event_slug)
-                    if s:
-                        rd.strike, rd.strike_type = round(s, 2), "OFFICIAL"
-                        log(f"Official strike received: {rd.strike}")
-                if rd.strike_type != "OFFICIAL" and t >= rd.w_start + 2:
-                    est = feeds.avg(rd.w_start - 60, rd.w_start, min_n=50)
-                    if est is not None and rd.strike_type != "ESTIMATED":
-                        rd.strike, rd.strike_type = est, "ESTIMATED"
-                        log(f"Strike ESTIMATED from own 60s average: {est}")
-
-            # order book
-            if rd.slug and t - rd.last_book >= BOOK_POLL_SEC:
+                rd.disc_task = asyncio.create_task(discover_task(rd, pm, feeds))
+            if rd.slug and (rd.book_task is None or rd.book_task.done()) \
+                    and t - rd.last_book >= BOOK_POLL_SEC:
                 rd.last_book = t
-                b = await asyncio.to_thread(pm.book, rd.slug)
-                if b:
-                    rd.book = b
+                rd.book_task = asyncio.create_task(book_task(rd, pm))
 
-            evaluate(rd, feeds, sec_left)
-            if rd.call_dir:
-                advise(rd, feeds, sec_left)
-                await maybe_trade(rd, pm, stats)
-                if rd.order_id and sec_left <= 60:
-                    await check_fill(rd, pm, cancel_rest=True)
-
-            SNAPSHOT = build_snapshot(rd, feeds, stats, rd.w_end - now())
+            try:
+                evaluate(rd, feeds, sec_left)
+                if rd.call_dir:
+                    advise(rd, feeds, sec_left)
+                    await maybe_trade(rd, pm, stats)
+                    if rd.order_id and sec_left <= 60:
+                        await check_fill(rd, pm, cancel_rest=True)
+            finally:
+                try:
+                    SNAPSHOT = build_snapshot(rd, feeds, stats, rd.w_end - now())
+                except Exception:
+                    log_exception("snapshot")
             if not GUI_MODE and t - last_dash >= DASHBOARD_SEC:
                 last_dash = t
                 DASHBOARD_ACTIVE = True
@@ -1275,6 +1320,7 @@ async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats) -> None:
             raise
         except Exception as e:
             log(f"engine error: {type(e).__name__}: {e}")
+            log_exception("engine loop")
             if not GUI_MODE:
                 traceback.print_exc()
         await asyncio.sleep(1.0)
@@ -1338,6 +1384,7 @@ def run_in_background():
                 asyncio.run(main())
             except Exception as e:  # keep the engine alive no matter what
                 log(f"engine crashed: {type(e).__name__}: {e} - restarting in 5s")
+                log_exception("engine crashed")
                 time.sleep(5)
     t = threading.Thread(target=go, name="btc-engine", daemon=True)
     t.start()

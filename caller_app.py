@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "BTC 15m Caller"
-APP_VERSION = "2.0.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.0.1"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -33,7 +33,7 @@ def _self_test():
     try:
         import importlib
         os.environ["BTC_CALLER_DATA_DIR"] = tempfile.mkdtemp(prefix="btc15m_selftest_")
-        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "requests",
+        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests",
                     "websockets", "httpx", "nacl.signing", "polymarket_us", "btc_engine", "updater"):
             importlib.import_module(mod)
         eng_mod = sys.modules["btc_engine"]
@@ -58,6 +58,7 @@ import json                                                     # noqa: E402
 
 import requests                                                 # noqa: E402
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, QUrl, Signal, Slot  # noqa: E402
+from PySide6.QtNetwork import QLocalServer, QLocalSocket                       # noqa: E402
 from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QIcon,  # noqa: E402
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,  # noqa: E402
@@ -599,6 +600,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(make_icon())
         self.resize(1180, 820)
         self.quitting = False
+        self.started_at = time.time()
         self.events_seen = ""
         self.update_info = None
         self.update_path = None
@@ -738,10 +740,21 @@ class MainWindow(QMainWindow):
 
     # ---------- refresh ----------
     def refresh(self):
+        now = time.time()
+        self.refresh_events()
         s = eng.SNAPSHOT
         if not s:
+            w0, w1 = eng.window_bounds(now)
+            sec_left = w1 - now
+            t = lambda ts: datetime.fromtimestamp(ts).strftime("%I:%M %p").lstrip("0")
+            self.round_lbl.setText(f"{t(w0)} – {t(w1)}")
+            self.count_lbl.setText(f"{int(sec_left)//60}:{int(sec_left)%60:02d}")
+            self.round_bar.setValue(int(900 - sec_left))
+            self.call_big.setText("STARTING")
+            waited = int(now - self.started_at)
+            self.call_sub.setText(f"Connecting to price feeds and Polymarket… ({waited}s)"
+                                  + ("<br>Taking longer than usual - see Activity below." if waited > 20 else ""))
             return
-        now = time.time()
         sec_left = max(0, s["w_end"] - now)
         live = s.get("live")
         self.mode_lbl.setText(
@@ -785,6 +798,10 @@ class MainWindow(QMainWindow):
             self.advisor_lbl.setText("")
         self.call_big.setText(head)
         self.call_big.setStyleSheet(f"font-size: 30pt; font-weight: 800; color: {col};")
+        stale = now - (s.get("ts") or now)
+        if stale > 10:
+            sub = (f"<span style='color:{PINK};font-weight:700'>Engine not responding "
+                   f"(last update {int(stale)}s ago) - see Activity / app_errors.log</span><br>") + sub
         self.call_sub.setText(sub)
         self.gates.set(s.get("gates") or ["wait"] * 5)
 
@@ -823,21 +840,21 @@ class MainWindow(QMainWindow):
         self.kv_stats.set("Today", money(dp), MINT if dp >= 0 else PINK)
         self.kv_stats.set("Log", os.path.basename(s.get("csv") or ""))
 
-        # events (append only new lines)
-        evs = s.get("events") or []
-        if evs and evs[-1] != self.events_seen:
-            try:
-                start = len(evs) - 1 - evs[::-1].index(self.events_seen) + 1 if self.events_seen in evs else 0
-            except ValueError:
-                start = 0
-            for line in evs[start:]:
-                self.events.appendPlainText(line)
-            self.events_seen = evs[-1]
-
         self.chart.update_snap(s)
         if self.tray:
             self.tray.setToolTip(f"{APP_NAME}\n{head}  ·  {int(sec_left)//60}:{int(sec_left)%60:02d} left")
         self.maybe_auto_install(s, sec_left)
+
+    def refresh_events(self):
+        evs = list(eng.EVENTS)
+        if not evs or evs[-1] == self.events_seen:
+            return
+        start = 0
+        if self.events_seen in evs:
+            start = len(evs) - evs[::-1].index(self.events_seen)
+        for line in evs[start:]:
+            self.events.appendPlainText(line)
+        self.events_seen = evs[-1]
 
     # ---------- alerts ----------
     @Slot(str, str, str)
@@ -1012,7 +1029,28 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(QSS)
+    # one copy at a time: a second launch just brings the running window forward
+    key = "BTC15mCaller-single-instance"
+    probe = QLocalSocket()
+    probe.connectToServer(key)
+    if "--updated" in sys.argv:                 # the old version is still shutting down
+        deadline = time.time() + 20
+        while probe.waitForConnected(300) and time.time() < deadline:
+            probe.disconnectFromServer()
+            time.sleep(0.5)
+            probe = QLocalSocket()
+            probe.connectToServer(key)
+    if probe.waitForConnected(500):
+        probe.write(b"show")
+        probe.flush()
+        probe.waitForBytesWritten(500)
+        probe.disconnectFromServer()
+        sys.exit(0)
+    QLocalServer.removeServer(key)
+    server = QLocalServer()
+    server.listen(key)
     win = MainWindow()
+    server.newConnection.connect(lambda: (server.nextPendingConnection(), win.show_normal()))
     win.show()
     sys.exit(app.exec())
 
