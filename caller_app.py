@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "BTC 15m Caller"
-APP_VERSION = "2.2.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.3.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -110,7 +110,7 @@ QCheckBox::indicator {{ width: 16px; height: 16px; }}
 # ---------------------------------------------------------------- app settings (in settings.json)
 APP_DEFAULTS = {
     "NTFY_ENABLED": False, "NTFY_SERVER": "https://ntfy.sh", "NTFY_TOPIC": "",
-    "ALERT_STRONG": True, "ALERT_PRICED_IN": False, "ALERT_EXIT": True, "ALERT_RESULTS": False,
+    "ALERT_HEADSUP": True, "ALERT_STRONG": True, "ALERT_PRICED_IN": True, "ALERT_EXIT": True, "ALERT_RESULTS": False,
     "SOUND": True, "CHECK_UPDATES": True, "AUTO_INSTALL_UPDATES": True, "UPDATE_REPO": "",
     "KEEP_IN_TRAY": True, "SKIPPED_UPDATE": "",
 }
@@ -128,6 +128,11 @@ def read_settings() -> dict:
         if k not in d:
             d[k] = v
             changed = True
+    if int(d.get("SETTINGS_REV") or 0) < 2:      # v2.3: alert on every call by default
+        d["ALERT_PRICED_IN"] = True
+        d["ALERT_HEADSUP"] = True
+        d["SETTINGS_REV"] = 2
+        changed = True
     if not d.get("NTFY_TOPIC"):
         d["NTFY_TOPIC"] = "btc15m-" + secrets.token_hex(5)
         changed = True
@@ -374,6 +379,9 @@ SPEC = {
         ("NTFY_ENABLED", "Send push notifications to my phone (ntfy)", "bool", None),
         ("NTFY_TOPIC", "ntfy topic", "str", None),
         ("NTFY_SERVER", "ntfy server", "str", None),
+        ("ALERT_HEADSUP", "Heads-up alert when a call is likely soon", "bool", None),
+        ("HEADS_UP_MIN_P", "Heads-up when model win chance reaches", "float", (0.55, 0.95, 0.01, 2)),
+        ("HEADS_UP_LEAD_SEC", "Start heads-up watching (seconds before call window)", "int", (0, 600)),
         ("ALERT_STRONG", "Alert on STRONG BUY calls", "bool", None),
         ("ALERT_PRICED_IN", "Alert on priced-in (maker only) calls", "bool", None),
         ("ALERT_EXIT", "Alert when the advisor says EXIT EARLY", "bool", None),
@@ -811,6 +819,10 @@ class MainWindow(QMainWindow):
                 sub = "No call this round — call window closed"
             else:
                 sub = reason.replace("_", " ").lower().capitalize() if reason else ""
+            hu = s.get("headsup") or ""
+            if hu:
+                head, col = f"HEADS-UP {hu.split()[0]}", BLUE
+                sub = hu
             self.advisor_lbl.setText("")
         self.call_big.setText(head)
         self.call_big.setStyleSheet(f"font-size: 30pt; font-weight: 800; color: {col};")
@@ -883,18 +895,21 @@ class MainWindow(QMainWindow):
     @Slot(str, str, str)
     def on_alert(self, kind, title, body):
         st = self.settings
-        want = {"call_strong": st.get("ALERT_STRONG"), "call_pricedin": st.get("ALERT_PRICED_IN"),
+        want = {"headsup": st.get("ALERT_HEADSUP"),
+                "call_strong": st.get("ALERT_STRONG"), "call_pricedin": st.get("ALERT_PRICED_IN"),
                 "exit": st.get("ALERT_EXIT"), "result": st.get("ALERT_RESULTS")}.get(kind, False)
         if not want:
             return
         if st.get("SOUND"):
             play_sound()
-        if self.tray and self.isHidden():
-            self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 8000)
+        if self.tray:                     # Windows notification, even with the window open
+            self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 10000)
+        if kind in ("headsup", "call_strong", "call_pricedin") and self.isMinimized():
+            self.show_normal()
         if st.get("NTFY_ENABLED") and st.get("NTFY_TOPIC"):
-            tags = {"call_strong": "rotating_light", "call_pricedin": "eyes",
+            tags = {"headsup": "hourglass_flowing_sand", "call_strong": "rotating_light", "call_pricedin": "eyes",
                     "exit": "warning", "result": "checkered_flag"}.get(kind, "bell")
-            prio = "urgent" if kind in ("call_strong", "exit") else "default"
+            prio = "urgent" if kind in ("call_strong", "exit") else ("high" if kind in ("headsup", "call_pricedin") else "default")
             send_push(st["NTFY_SERVER"], st["NTFY_TOPIC"], f"BTC15m: {title}", body, tags, prio)
 
     # ---------- dialogs ----------

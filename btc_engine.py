@@ -115,6 +115,11 @@ BOOK_MIN_IMBALANCE = -0.25         # favored-side imbalance must be >= this
 BOOK_WALL_MULT = 3.0               # a single level > 3x the average opposite level = "wall"
 MIN_SIGNALS = 3
 
+# Heads-up (early warning before a call)
+HEADS_UP_LEAD_SEC = 120            # start watching this many seconds before the call window opens
+HEADS_UP_MIN_P = 0.70              # model P(win) that counts as "setup forming"
+HEADS_UP_STABLE_SEC = 15           # same direction for this long before alerting
+
 # Edge
 TAKER_FEE_COEF = 0.11              # Tier 1: fee = 0.11 * contracts * p * (1 - p)
 MIN_NET_EDGE = 0.04
@@ -136,7 +141,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.2.0"
+BOT_VERSION = "2.3.0"
 
 
 def _data_dir() -> str:
@@ -166,6 +171,7 @@ SETTING_KEYS = [
     "BOOK_MIN_IMBALANCE", "BOOK_WALL_MULT", "MIN_SIGNALS", "TAKER_FEE_COEF", "MIN_NET_EDGE",
     "EXIT_IF_P_BELOW", "EXIT_IF_BID_ABOVE_P", "BOOK_POLL_FAST_SEC", "BOOK_POLL_SLOW_SEC",
     "DASHBOARD_SEC", "LOG_DIR", "RESEARCH_LOG",
+    "HEADS_UP_LEAD_SEC", "HEADS_UP_MIN_P", "HEADS_UP_STABLE_SEC",
 ]
 LAUNCHER_DEFAULTS: dict = {}
 
@@ -855,6 +861,9 @@ class Round:
     book_live: bool = False
     cps: list = field(default_factory=list)       # research snapshots at checkpoints
     cp_done: set = field(default_factory=set)
+    hu_dir_since: dict = field(default_factory=dict)   # direction -> time it became favored
+    hu_sent: set = field(default_factory=set)
+    headsup: str = ""
     book_task: Any = None
 
 
@@ -1036,6 +1045,48 @@ def evaluate(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
            f"{'STRONG BUY' if kind == 'STRONG' else 'HIGH-PROB (priced in)'} {direction}",
            f"P(win) {p_win:.0%}  ask {ask:.2f}  edge {net_edge:+.3f}\n"
            f"BTC {spot:,.0f} vs strike {rd.strike:,.0f} [{rd.strike_type}]  {int(sec_left)}s left")
+
+
+def heads_up(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
+    """Early warning: a call looks likely soon. Fires once per round per direction."""
+    rd.headsup = ""
+    if rd.call_dir or rd.strike is None or rd.slug is None:
+        return
+    if not (EVAL_MIN_SEC_LEFT < sec_left <= EVAL_MAX_SEC_LEFT + HEADS_UP_LEAD_SEC):
+        return
+    spot = feeds.composite()
+    if spot is None or feeds.coverage(VOL_LOOKBACK_SEC) < MIN_VOL_SAMPLES_SEC:
+        return
+    sigma = compute_sigma_1m(feeds, spot)
+    if sigma is None or sigma / spot * 1e4 > MAX_SIGMA_1M_BPS \
+            or count_strike_crosses(feeds, rd.strike) > MAX_STRIKE_CROSSES_5M:
+        rd.hu_dir_since.clear()
+        return
+    # judge at the moment the call window opens (or now, if already inside it)
+    judge_left = min(sec_left, EVAL_MAX_SEC_LEFT)
+    p_up, _, d = win_prob(spot, rd.strike, sigma, judge_left)
+    direction = "UP" if d > 0 else "DOWN"
+    p = p_up if d > 0 else 1 - p_up
+    need_cush = MIN_CUSHION_OFFICIAL if rd.strike_type == "OFFICIAL" else MIN_CUSHION_ESTIMATED
+    if p < HEADS_UP_MIN_P or abs(spot - rd.strike) < 0.6 * need_cush:
+        rd.hu_dir_since.clear()
+        return
+    t = now()
+    since = rd.hu_dir_since.setdefault(direction, t)
+    for other in [k for k in rd.hu_dir_since if k != direction]:
+        del rd.hu_dir_since[other]
+    eta = max(0, int(sec_left - EVAL_MAX_SEC_LEFT))
+    bk = rd.book
+    ask = (bk.up_ask() if direction == "UP" else bk.down_ask()) if bk else None
+    when = f"call window opens in {eta}s" if eta > 0 else "call window is OPEN"
+    rd.headsup = (f"{direction} setup forming - P(win) {p:.0%}, BTC ${abs(spot - rd.strike):,.0f} "
+                  f"{'above' if direction == 'UP' else 'below'} strike, {when}"
+                  + (f", {direction} ask {ask:.2f}" if ask is not None else ""))
+    if t - since >= HEADS_UP_STABLE_SEC and direction not in rd.hu_sent:
+        rd.hu_sent.add(direction)
+        log(f"HEADS-UP: {rd.headsup}")
+        notify("headsup", f"Heads-up: {direction} call likely",
+               rd.headsup + f"\n{int(sec_left)//60}:{int(sec_left)%60:02d} left in round")
 
 
 def advise(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
@@ -1442,7 +1493,7 @@ def build_snapshot(rd: Round, feeds: SpotFeeds, stats: Stats, sec_left: float) -
         "book_live": rd.book_live,
         "state": rd.state, "skip_reason": rd.skip_reason, "gates": gate_status(rd),
         "call_dir": rd.call_dir, "call_kind": rd.call_kind, "call": dict(rd.call_snapshot),
-        "advisor": rd.advisor, "wins": stats.wins, "losses": stats.losses,
+        "advisor": rd.advisor, "headsup": rd.headsup, "wins": stats.wins, "losses": stats.losses,
         "win_rate": stats.win_rate, "paper_pnl": stats.paper_pnl, "day_pnl": stats.day_pnl,
         "live": (not DRY_RUN) and LIVE_EXECUTION, "authed": PM_AUTHED,
         "csv": CSV_PATH, "events": list(EVENTS)[-60:],
@@ -1671,6 +1722,7 @@ async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats, bs: Optional[BookSt
             try:
                 evaluate(rd, feeds, sec_left)
                 research_checkpoints(rd, feeds, sec_left)
+                heads_up(rd, feeds, sec_left)
                 if rd.call_dir:
                     advise(rd, feeds, sec_left)
                     await maybe_trade(rd, pm, stats)
