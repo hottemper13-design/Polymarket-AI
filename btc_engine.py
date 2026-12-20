@@ -141,7 +141,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.3.1"
+BOT_VERSION = "2.4.0"
 
 
 def _data_dir() -> str:
@@ -1501,7 +1501,38 @@ def build_snapshot(rd: Round, feeds: SpotFeeds, stats: Stats, sec_left: float) -
         "live": (not DRY_RUN) and LIVE_EXECUTION, "authed": PM_AUTHED,
         "csv": CSV_PATH, "events": list(EVENTS)[-60:],
         "series": [(sec, px) for sec, px in list(feeds.history)[-1100:] if sec >= rd.w_start - 120],
+        "feed_list": feed_list(feeds),
+        "drivers": drivers(rd, feeds),
+        "eval_max": EVAL_MAX_SEC_LEFT, "eval_min": EVAL_MIN_SEC_LEFT, "min_p": MIN_P_WIN,
+        "min_edge": MIN_NET_EDGE,
     }
+
+
+def feed_list(feeds: SpotFeeds) -> list:
+    tn = time.time()
+    out = []
+    for n in ("coinbase", "kraken", "bitstamp"):
+        p, ts = feeds.last.get(n, (None, 0))
+        age = tn - ts if ts else None
+        out.append({"name": n.capitalize(), "price": p, "age": age,
+                    "healthy": age is not None and age <= SPOT_STALE_SEC})
+    return out
+
+
+def drivers(rd: "Round", feeds: SpotFeeds) -> dict:
+    d: dict = {}
+    try:
+        t = int(now())
+        h = feeds.range_prices(t - 60, t + 1)
+        d["mom"] = (h[-1] - h[0]) if len(h) >= 30 else None
+        bars = feeds.bars(EMA_BAR_SEC, VOL_LOOKBACK_SEC)
+        ef, es = ema(bars, EMA_FAST), ema(bars, EMA_SLOW)
+        d["ema"] = (ef - es) if ef is not None and es is not None else None
+        d["imb"] = rd.book.imbalance if rd.book else None
+        d["crosses"] = count_strike_crosses(feeds, rd.strike) if rd.strike else None
+    except Exception:
+        pass
+    return d
 
 
 PM_AUTHED = False
