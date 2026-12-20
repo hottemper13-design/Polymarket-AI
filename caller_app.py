@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "BTC 15m Caller"
-APP_VERSION = "2.1.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.2.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -385,6 +385,7 @@ SPEC = {
         ("AUTO_INSTALL_UPDATES", "Install updates automatically (between calls)", "bool", None),
         ("UPDATE_REPO", "Update source (owner/repo; blank = built-in)", "str", None),
         ("KEEP_IN_TRAY", "Keep running in the system tray when closed", "bool", None),
+        ("RESEARCH_LOG", "Save research data so the strategy can be improved (recommended)", "bool", None),
     ],
 }
 
@@ -450,6 +451,21 @@ class SettingsDialog(QDialog):
                 openf = QPushButton("Open data folder")
                 openf.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA_DIR))))
                 form.addRow(openf)
+                rdir = Path(eng.RESEARCH_DIR)
+                size = sum(f.stat().st_size for f in rdir.glob("*.csv")) if rdir.exists() else 0
+                nround = 0
+                for f in rdir.glob("accuracy.csv") if rdir.exists() else []:
+                    try:
+                        nround = max(0, sum(1 for _ in open(f, encoding="utf-8")) - 1)
+                    except OSError:
+                        pass
+                rinfo = QLabel(f"Research data: {nround} rounds recorded, {size/1e6:.1f} MB")
+                rinfo.setObjectName("dim")
+                form.addRow(rinfo)
+                openr = QPushButton("Open research folder")
+                openr.clicked.connect(lambda: (rdir.mkdir(parents=True, exist_ok=True),
+                                               QDesktopServices.openUrl(QUrl.fromLocalFile(str(rdir)))))
+                form.addRow(openr)
             tabs.addTab(w, tab)
         lay.addWidget(tabs)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -1016,6 +1032,10 @@ class MainWindow(QMainWindow):
 
     def quit_app(self):
         self.quitting = True
+        try:
+            eng.PRICE_REC.flush()
+        except Exception:  # noqa: BLE001
+            pass
         if self.tray:
             self.tray.hide()
         QApplication.quit()

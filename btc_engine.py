@@ -128,13 +128,15 @@ SPOT_STALE_SEC = 5.0
 BOOK_POLL_FAST_SEC = 3.0         # order book refresh while calls/advice matter (last ~5 min)
 BOOK_POLL_SLOW_SEC = 15.0        # order book refresh earlier in the round
 DISCOVERY_RETRY_SEC = 10.0
+RESEARCH_LOG = True                # save research data (checkpoints, 1s prices, strike accuracy)
+RESEARCH_CHECKPOINTS = [600, 420, 300, 240, 180, 120, 90, 65, 30, 10]   # seconds left
 DASHBOARD_SEC = 5.0
 HISTORY_SEC = 1500                 # keep 25 min of 1s prices
 OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement before using synthetic
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.1.0"
+BOT_VERSION = "2.2.0"
 
 
 def _data_dir() -> str:
@@ -163,7 +165,7 @@ SETTING_KEYS = [
     "MOMENTUM_REVERSAL_SIGMAS", "EMA_FAST", "EMA_SLOW", "EMA_BAR_SEC", "BOOK_LEVELS",
     "BOOK_MIN_IMBALANCE", "BOOK_WALL_MULT", "MIN_SIGNALS", "TAKER_FEE_COEF", "MIN_NET_EDGE",
     "EXIT_IF_P_BELOW", "EXIT_IF_BID_ABOVE_P", "BOOK_POLL_FAST_SEC", "BOOK_POLL_SLOW_SEC",
-    "DASHBOARD_SEC", "LOG_DIR",
+    "DASHBOARD_SEC", "LOG_DIR", "RESEARCH_LOG",
 ]
 LAUNCHER_DEFAULTS: dict = {}
 
@@ -851,6 +853,8 @@ class Round:
     finalized: bool = False
     disc_task: Any = None
     book_live: bool = False
+    cps: list = field(default_factory=list)       # research snapshots at checkpoints
+    cp_done: set = field(default_factory=set)
     book_task: Any = None
 
 
@@ -1064,6 +1068,184 @@ def advise(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
 
 
 # =============================================================================
+# RESEARCH DATA  (research/ folder next to the .exe)
+#   rounds_YYYY-MM-DD.csv  one row per round per checkpoint: every model input + outcome
+#   prices_YYYY-MM-DD.csv  1-second prices: composite + each exchange
+#   accuracy.csv           own BRTI estimate vs Polymarket's official strike / settlement
+# =============================================================================
+RESEARCH_DIR = os.path.join(SCRIPT_DIR, "research")
+
+CP_FIELDS = [
+    "round_start_utc", "slug", "checkpoint_s", "sec_left", "ts_utc", "weekday", "hour_utc",
+    "strike", "strike_type", "spot", "avg60", "dist", "dist_bps", "sigma_1m", "sigma_bps",
+    "z_spec", "p_up_spec", "z_avg", "p_up_avg", "crosses_5m", "jump_15s_sigmas",
+    "move_60s", "move_180s", "move_since_open", "ema_fast", "ema_slow", "ema_diff",
+    "n_feeds", "feed_spread", "coinbase", "kraken", "bitstamp",
+    "book_live", "bid", "ask", "spread", "bid_vol5", "ask_vol5", "imbalance",
+    "max_bid_lvl", "max_ask_lvl", "state", "skip_reason", "gates", "signals",
+    "call_dir", "call_kind", "call_ask", "call_p", "call_edge",
+    # filled at resolution
+    "outcome", "outcome_source", "settle_avg_own", "settle_official", "strike_own_est",
+]
+ACC_FIELDS = ["round_start_utc", "slug", "strike_official", "strike_own_est", "strike_diff",
+              "settle_official", "settle_own_est", "settle_diff", "outcome", "outcome_source",
+              "own_outcome_matches"]
+
+
+def _append_rows(path: str, fields: list, rows: list) -> None:
+    if not rows:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        new = not os.path.exists(path)
+        with open(path, "a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+            if new:
+                w.writeheader()
+            w.writerows(rows)
+    except OSError as e:
+        log(f"research write failed: {e}")
+
+
+def _r(v, n=4):
+    try:
+        return round(float(v), n) if v is not None else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def research_snapshot(rd: "Round", feeds: SpotFeeds, sec_left: float, cp: int) -> dict:
+    """All model inputs at one moment, computed the same way regardless of current settings."""
+    t = now()
+    spot = feeds.composite()
+    row: dict = {"round_start_utc": utc_str(rd.w_start), "slug": rd.slug or "", "checkpoint_s": cp,
+                 "sec_left": round(sec_left, 1), "ts_utc": utc_str(t),
+                 "weekday": datetime.fromtimestamp(t, tz=timezone.utc).strftime("%a"),
+                 "hour_utc": datetime.fromtimestamp(t, tz=timezone.utc).hour,
+                 "strike": _r(rd.strike, 2), "strike_type": rd.strike_type,
+                 "spot": _r(spot, 2), "state": rd.state, "skip_reason": rd.skip_reason,
+                 "gates": "".join(g[0] for g in gate_status(rd)), "signals": rd.signals,
+                 "call_dir": rd.call_dir or "", "call_kind": rd.call_kind or "",
+                 "call_ask": rd.call_snapshot.get("ask_price", ""),
+                 "call_p": rd.call_snapshot.get("model_prob", ""),
+                 "call_edge": rd.call_snapshot.get("net_edge", ""), "book_live": int(rd.book_live)}
+    try:
+        tn = time.time()
+        fresh = {n: p for n, (p, ts) in feeds.last.items() if tn - ts <= SPOT_STALE_SEC}
+        row.update({"n_feeds": len(fresh),
+                    "feed_spread": _r(max(fresh.values()) - min(fresh.values()), 2) if fresh else "",
+                    "coinbase": _r(fresh.get("coinbase"), 2), "kraken": _r(fresh.get("kraken"), 2),
+                    "bitstamp": _r(fresh.get("bitstamp"), 2)})
+        avg60 = feeds.rolling60()
+        row["avg60"] = _r(avg60, 2)
+        if spot is None:
+            return row
+        sigma = compute_sigma_1m(feeds, spot) if feeds.coverage(VOL_LOOKBACK_SEC) >= 120 else None
+        row["sigma_1m"], row["sigma_bps"] = _r(sigma, 3), _r(sigma / spot * 1e4 if sigma else None, 3)
+        hist = feeds.range_prices(int(t) - 180, int(t) + 1)
+        if len(hist) >= 30:
+            row["move_180s"] = _r(hist[-1] - hist[0], 2)
+            h60 = hist[-60:]
+            row["move_60s"] = _r(h60[-1] - h60[0], 2)
+        open_avg = feeds.avg(rd.w_start - 60, rd.w_start, min_n=30)
+        if open_avg is not None:
+            row["move_since_open"] = _r(spot - open_avg, 2)
+        bars = feeds.bars(EMA_BAR_SEC, VOL_LOOKBACK_SEC)
+        ef, es = ema(bars, EMA_FAST), ema(bars, EMA_SLOW)
+        row.update({"ema_fast": _r(ef, 2), "ema_slow": _r(es, 2),
+                    "ema_diff": _r(ef - es if ef is not None and es is not None else None, 3)})
+        if rd.strike is not None:
+            dist = spot - rd.strike
+            row["dist"], row["dist_bps"] = _r(dist, 2), _r(dist / spot * 1e4, 3)
+            row["crosses_5m"] = count_strike_crosses(feeds, rd.strike)
+            if sigma:
+                mins = max(sec_left / 60.0, 1e-6)
+                z1 = dist / (sigma * math.sqrt(mins))
+                z2 = dist / (sigma * math.sqrt(max(mins - 2.0 / 3.0, 1e-6))) if mins > 1 else z1
+                row.update({"z_spec": _r(z1), "p_up_spec": _r(phi(z1)), "z_avg": _r(z2),
+                            "p_up_avg": _r(phi(z2)),
+                            "jump_15s_sigmas": _r(max_recent_jump_sigmas(feeds, sigma), 3)})
+        bk = rd.book
+        if bk:
+            row.update({"bid": _r(bk.best_bid), "ask": _r(bk.best_ask), "spread": _r(bk.spread),
+                        "bid_vol5": _r(bk.bid_vol, 2), "ask_vol5": _r(bk.ask_vol, 2),
+                        "imbalance": _r(bk.imbalance), "max_bid_lvl": _r(bk.max_bid_lvl, 2),
+                        "max_ask_lvl": _r(bk.max_ask_lvl, 2)})
+    except Exception:
+        log_exception("research snapshot")
+    return row
+
+
+def research_checkpoints(rd: "Round", feeds: SpotFeeds, sec_left: float) -> None:
+    if not RESEARCH_LOG:
+        return
+    for cp in RESEARCH_CHECKPOINTS:
+        if cp not in rd.cp_done and cp - 3 < sec_left <= cp:
+            rd.cp_done.add(cp)
+            rd.cps.append(research_snapshot(rd, feeds, sec_left, cp))
+
+
+def research_finish(rd: "Round", outcome: Optional[str], source: str, settle_own: Optional[float],
+                    settle_official: Optional[float], strike_own: Optional[float]) -> None:
+    if not RESEARCH_LOG:
+        return
+    day = datetime.fromtimestamp(rd.w_start, tz=timezone.utc).strftime("%Y-%m-%d")
+    for row in rd.cps:
+        row.update({"outcome": outcome or "", "outcome_source": source,
+                    "settle_avg_own": _r(settle_own, 2), "settle_official": _r(settle_official, 2),
+                    "strike_own_est": _r(strike_own, 2)})
+    _append_rows(os.path.join(RESEARCH_DIR, f"rounds_{day}.csv"), CP_FIELDS, rd.cps)
+    official_strike = rd.strike if rd.strike_type == "OFFICIAL" else None
+    own_out = ""
+    if settle_own is not None and rd.strike is not None and outcome:
+        own_out = int(("UP" if settle_own >= rd.strike else "DOWN") == outcome)
+    _append_rows(os.path.join(RESEARCH_DIR, "accuracy.csv"), ACC_FIELDS, [{
+        "round_start_utc": utc_str(rd.w_start), "slug": rd.slug or "",
+        "strike_official": _r(official_strike, 2), "strike_own_est": _r(strike_own, 2),
+        "strike_diff": _r(strike_own - official_strike if strike_own is not None and official_strike else None, 2),
+        "settle_official": _r(settle_official, 2), "settle_own_est": _r(settle_own, 2),
+        "settle_diff": _r(settle_own - settle_official if settle_own is not None and settle_official else None, 2),
+        "outcome": outcome or "", "outcome_source": source, "own_outcome_matches": own_out}])
+
+
+class PriceRecorder:
+    """1-second prices (composite + each exchange) to research/prices_YYYY-MM-DD.csv."""
+    FIELDS = ["unix_s", "utc", "composite", "coinbase", "kraken", "bitstamp"]
+
+    def __init__(self) -> None:
+        self.buf: list = []
+        self.last_flush = now()
+
+    def record(self, feeds: SpotFeeds) -> None:
+        if not RESEARCH_LOG or not feeds.history:
+            return
+        sec, comp = feeds.history[-1]
+        if self.buf and self.buf[-1]["unix_s"] == sec:
+            return
+        tn = time.time()
+        row = {"unix_s": sec, "utc": utc_str(sec), "composite": round(comp, 2)}
+        for n in ("coinbase", "kraken", "bitstamp"):
+            p, ts = feeds.last.get(n, (None, 0))
+            row[n] = round(p, 2) if p and tn - ts <= SPOT_STALE_SEC else ""
+        self.buf.append(row)
+        if now() - self.last_flush >= 15:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self.buf:
+            return
+        by_day: dict = {}
+        for r in self.buf:
+            by_day.setdefault(r["utc"][:10], []).append(r)
+        for day, rows in by_day.items():
+            _append_rows(os.path.join(RESEARCH_DIR, f"prices_{day}.csv"), self.FIELDS, rows)
+        self.buf, self.last_flush = [], now()
+
+
+PRICE_REC = PriceRecorder()
+
+
+# =============================================================================
 # CSV + RESOLUTION
 # =============================================================================
 def ensure_csv() -> None:
@@ -1094,20 +1276,36 @@ async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -
     """After close: determine outcome (official if available, else synthetic) and log the row."""
     await asyncio.sleep(3)
     synth_avg = feeds.avg(rd.w_end - 60, rd.w_end, min_n=45)
+    own_settle = synth_avg
+    own_strike = feeds.avg(rd.w_start - 60, rd.w_start, min_n=45)
+    official_settle = None
     outcome, source = None, ""
     deadline = now() + OFFICIAL_SETTLEMENT_WAIT_SEC
     while rd.slug and now() < deadline:
-        val = await asyncio.to_thread(pm.official_settlement, rd.slug)
-        if val is not None:
-            if val in (0.0, 1.0):
-                up_won = (val == 1.0) == LONG_IS_UP
-                outcome, source = ("UP" if up_won else "DOWN"), "OFFICIAL"
-            elif val > 1000 and rd.strike is not None:
-                outcome, source = ("UP" if round(val, 2) >= rd.strike else "DOWN"), "OFFICIAL_PRICE"
-                synth_avg = val
-            if outcome:
-                break
-        if not rd.call_dir:   # skipped rounds: don't hold up for official data
+        if outcome is None:
+            val = await asyncio.to_thread(pm.official_settlement, rd.slug)
+            if val is not None:
+                if val in (0.0, 1.0):
+                    up_won = (val == 1.0) == LONG_IS_UP
+                    outcome, source = ("UP" if up_won else "DOWN"), "OFFICIAL"
+                elif val > 1000 and rd.strike is not None:
+                    official_settle = val
+        if official_settle is None and RESEARCH_LOG:
+            # official BRTI settlement average, published on the market after close
+            detail = await asyncio.to_thread(pm.market_detail, rd.slug)
+            terms = find_key(detail, {"assetpriceterms"}) if detail else None
+            sp = to_float(find_key(terms, {"settlementprice"})) if terms else None
+            if sp is not None and sp > 1000:
+                official_settle = sp
+        if official_settle is not None and outcome is None and rd.strike is not None:
+            outcome, source = ("UP" if round(official_settle, 2) >= rd.strike else "DOWN"), "OFFICIAL_PRICE"
+        if official_settle is not None:
+            synth_avg = official_settle
+        if outcome and (official_settle is not None or not RESEARCH_LOG):
+            break
+        if outcome and now() > deadline - OFFICIAL_SETTLEMENT_WAIT_SEC + 240:
+            break                       # have the result; stop waiting for the price after ~4 min
+        if not rd.call_dir and not RESEARCH_LOG:
             break
         await asyncio.sleep(30)
     if outcome is None and synth_avg is not None and rd.strike is not None:
@@ -1152,6 +1350,7 @@ async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -
     }
     write_csv(row)
     HISTORY.append(row)
+    research_finish(rd, outcome, source, own_settle, official_settle, own_strike)
 
 
 # =============================================================================
@@ -1298,6 +1497,10 @@ def dashboard(rd: Round, feeds: SpotFeeds, stats: Stats, sec_left: float) -> Non
 async def sampler(feeds: SpotFeeds) -> None:
     while True:
         feeds.sample()
+        try:
+            PRICE_REC.record(feeds)
+        except Exception:
+            log_exception("price recorder")
         await asyncio.sleep(1.0 - (now() % 1.0) + 0.01)
 
 
@@ -1467,6 +1670,7 @@ async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats, bs: Optional[BookSt
 
             try:
                 evaluate(rd, feeds, sec_left)
+                research_checkpoints(rd, feeds, sec_left)
                 if rd.call_dir:
                     advise(rd, feeds, sec_left)
                     await maybe_trade(rd, pm, stats)
