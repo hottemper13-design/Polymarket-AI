@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.6.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.7.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -33,7 +33,7 @@ def _self_test():
     try:
         import importlib
         os.environ["BTC_CALLER_DATA_DIR"] = tempfile.mkdtemp(prefix="btc15m_selftest_")
-        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests",
+        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server",
                     "websockets", "httpx", "nacl.signing", "polymarket_us", "btc_engine", "updater"):
             importlib.import_module(mod)
         eng_mod = sys.modules["btc_engine"]
@@ -70,6 +70,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,  # n
 
 import btc_engine as eng                                        # noqa: E402
 import updater as upd                                           # noqa: E402
+import phone_server as phone                                    # noqa: E402
 
 DATA_DIR = Path(eng.SCRIPT_DIR)
 ERROR_LOG = DATA_DIR / "app_errors.log"
@@ -131,6 +132,7 @@ APP_DEFAULTS = {
     "KEEP_IN_TRAY": True, "SKIPPED_UPDATE": "",
     "PAPER_BANKROLL": 100.0, "PAPER_STAKE": 10.0, "PAPER_TAKE": "all calls",
     "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
+    "PHONE_ENABLED": True, "PHONE_PORT": 8792, "PHONE_TOKEN": "",
 }
 
 
@@ -150,6 +152,9 @@ def read_settings() -> dict:
         d["ALERT_PRICED_IN"] = True
         d["ALERT_HEADSUP"] = True
         d["SETTINGS_REV"] = 2
+        changed = True
+    if not d.get("PHONE_TOKEN"):
+        d["PHONE_TOKEN"] = secrets.token_urlsafe(9)
         changed = True
     if not d.get("NTFY_TOPIC"):
         d["NTFY_TOPIC"] = "btc15m-" + secrets.token_hex(5)
@@ -180,12 +185,13 @@ def log_error(msg: str) -> None:
 
 
 def send_push(server, topic, title, body, tags="chart_with_upwards_trend", priority="high",
-              blocking=False):
+              blocking=False, click=""):
     def go():
         try:
             r = requests.post(f"{server.rstrip('/')}/{topic}", data=body.encode("utf-8"),
                               headers={"Title": title.encode("latin-1", "replace").decode("latin-1"),
-                                       "Priority": priority, "Tags": tags}, timeout=10)
+                                       "Priority": priority, "Tags": tags,
+                                       **({"Click": click} if click else {})}, timeout=10)
             r.raise_for_status()
             return True, "sent"
         except Exception as exc:  # noqa: BLE001
@@ -602,6 +608,10 @@ SPEC = {
         ("PAPER_TAKE", "Which calls to take", "choice", ["all calls", "STRONG only"]),
         ("PAPER_EXITS", "How to exit", "choice", ["hold to settlement", "follow EXIT EARLY advice"]),
     ],
+    "Phone": [
+        ("PHONE_ENABLED", "Phone dashboard (view-only page served from this PC)", "bool", None),
+        ("PHONE_PORT", "Port", "int", (1024, 65535)),
+    ],
     "App": [
         ("CHECK_UPDATES", "Check GitHub for updates", "bool", None),
         ("AUTO_INSTALL_UPDATES", "Install updates automatically (between calls)", "bool", None),
@@ -664,6 +674,29 @@ class SettingsDialog(QDialog):
                 test = QPushButton("Send test notification")
                 test.clicked.connect(self.send_test)
                 form.addRow(test)
+            if tab == "Phone":
+                links = self.parent().phone_links() if self.parent() else []
+                txt = ("<br>".join(f"<b>{n}:</b> <a style='color:{LIVE}' href='{u}'>{u}</a>" for n, u in links)
+                       or "No network address found.")
+                ll = QLabel(txt)
+                ll.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+                ll.setOpenExternalLinks(True)
+                ll.setWordWrap(True)
+                form.addRow(ll)
+                how = QLabel("<b>From work (anywhere):</b> install free <b>Tailscale</b> on this PC and your phone "
+                             "and sign in to the same account on both. Then use the Tailscale link.<br>"
+                             "<b>At home on Wi-Fi:</b> the Wi-Fi link works without Tailscale.<br>"
+                             "Keep the link private: its key is what lets a device see the page. "
+                             "If Windows asks to allow network access, choose <b>Private networks</b>.")
+                how.setWordWrap(True)
+                how.setObjectName("dim")
+                form.addRow(how)
+                send = QPushButton("Send link to my phone (ntfy)")
+                send.clicked.connect(self.send_phone_link)
+                form.addRow(send)
+                copyb = QPushButton("Copy link")
+                copyb.clicked.connect(lambda: QApplication.clipboard().setText(links[0][1]) if links else None)
+                form.addRow(copyb)
             if tab == "App":
                 info = QLabel(f"Version {APP_VERSION} (engine {eng.BOT_VERSION})<br>"
                               f"Data folder: {DATA_DIR}")
@@ -709,6 +742,19 @@ class SettingsDialog(QDialog):
             else:
                 out[key] = ed.text().strip()
         return out
+
+    def send_phone_link(self):
+        v = self.values()
+        links = self.parent().phone_links() if self.parent() else []
+        if not links:
+            QMessageBox.warning(self, "Phone", "No network address found for this PC.")
+            return
+        body = "\n".join(f"{n}: {u}" for n, u in links)
+        ok, msg = send_push(v["NTFY_SERVER"], v["NTFY_TOPIC"], "15M Poly AI - phone dashboard link",
+                            body, "iphone", "default", blocking=True, click=links[0][1])
+        (QMessageBox.information if ok else QMessageBox.warning)(
+            self, "Phone", f"Sent to ntfy topic '{v['NTFY_TOPIC']}'. Tap it on your phone." if ok
+            else f"Could not send: {msg}")
 
     def send_test(self):
         v = self.values()
@@ -1089,6 +1135,10 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1500, lambda: self.events.appendPlainText(
                 f"*** Updated to v{APP_VERSION} ***"))
 
+        self.phone_cache = {}
+        self.phone = None
+        self.start_phone()
+
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(500)
@@ -1231,6 +1281,10 @@ class MainWindow(QMainWindow):
 
         self.refresh_calls(s)
         self.refresh_paper(s)
+        try:
+            self.update_phone_cache(s, head, col, sub)
+        except Exception as exc:  # noqa: BLE001
+            log_error(f"phone cache: {exc}")
         self.chart.update_snap(s)
         if self.tray:
             self.tray.setToolTip(f"15M Poly AI\n{head}  ·  {int(sec_left)//60}:{int(sec_left)%60:02d} left")
@@ -1248,6 +1302,7 @@ class MainWindow(QMainWindow):
             elif bk.get("ask") is not None:
                 open_bid = round(1 - bk["ask"], 4)
         r = paper_results(list(eng.HISTORY), st, open_call, open_bid)
+        self.last_paper = r
         money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
         self.p_bal.set(f"${r['balance']:,.2f}", None, 20)
         self.p_pnl.set(money(r["pnl"]), UP if r["pnl"] >= 0 else DOWN, 20)
@@ -1274,6 +1329,72 @@ class MainWindow(QMainWindow):
                 f"<span style='color:{DIM}'>Last: {last['dir']} {money(last['pnl'])} ({last['how']})</span>" if last
                 else f"<span style='color:{DIM}'>Each call buys ${float(st.get('PAPER_STAKE') or 0):,.0f} "
                      f"at the ask plus fee. Change it in Settings → Paper.</span>")
+
+    def start_phone(self):
+        if self.phone:
+            self.phone.stop()
+            self.phone = None
+        st = self.settings
+        if not st.get("PHONE_ENABLED"):
+            return
+        self.phone = phone.PhoneServer(int(st.get("PHONE_PORT") or 8792), st.get("PHONE_TOKEN", ""),
+                                       lambda: self.phone_cache)
+        if self.phone.start():
+            eng.log(f"Phone dashboard on port {self.phone.port} (Settings -> Phone for the link)")
+        else:
+            eng.log(f"Phone dashboard could not start: {self.phone.error}")
+
+    def phone_links(self):
+        st = self.settings
+        port, tok = int(st.get("PHONE_PORT") or 8792), st.get("PHONE_TOKEN", "")
+        ts, lan = phone.local_addresses()
+        out = [("Tailscale (anywhere)", f"http://{ip}:{port}/?k={tok}") for ip in ts]
+        out += [("Home Wi-Fi", f"http://{ip}:{port}/?k={tok}") for ip in lan[:2]]
+        return out
+
+    def update_phone_cache(self, s, head, col, sub):
+        import re as _re
+        cmap = {UP: "UP", DOWN: "DOWN", WARN: "WARN", LIVE: "LIVE"}
+        z = s.get("z")
+        series = s.get("series") or []
+        evs = []
+        for line in list(eng.EVENTS)[-25:]:
+            ts, _, text = line.partition("] ")
+            low = text.lower()
+            ck = ("LIVE" if text.startswith((">>>", "HEADS-UP")) else
+                  "UP" if ("result" in low and "win" in low) else
+                  "DOWN" if any(w in low for w in ("loss", "error", "crash", "failed")) else
+                  "WARN" if any(w in low for w in ("rate limit", "advisor", "estimated")) else "")
+            evs.append({"t": ts.strip("[").replace("Z", "")[-8:], "x": text, "c": ck})
+        t = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
+        calls = []
+        for r in [r for r in eng.HISTORY if r.get("direction")][-12:][::-1]:
+            try:
+                tl = t(datetime.strptime(r.get("timestamp", ""), "%Y-%m-%d %H:%M:%S")
+                       .replace(tzinfo=timezone.utc).timestamp())
+            except ValueError:
+                tl = r.get("timestamp", "")[-8:]
+            calls.append({"time": tl, "dir": r.get("direction"), "ask": r.get("ask_price"),
+                          "result": r.get("result") or "pending", "pnl": eng.to_float(r.get("paper_pnl"))})
+        pr = getattr(self, "last_paper", None) or {}
+        st = self.settings
+        self.phone_cache = {
+            "now": time.time(), "version": APP_VERSION, "live": bool(s.get("live")),
+            "w_start": s.get("w_start"), "w_end": s.get("w_end"),
+            "window": f"window {t(s['w_start'])} – {t(s['w_end'])}" if s.get("w_start") else "",
+            "eval_max": s.get("eval_max", 240), "eval_min": s.get("eval_min", 65),
+            "verdict": {"head": head, "color": cmap.get(col, "DIM"),
+                        "sub": _re.sub(r"<[^>]+>", " ", sub or "").strip()},
+            "advisor": s.get("advisor") or "", "p_up": eng.phi(z) if z is not None else None,
+            "spot": s.get("spot"), "strike": s.get("strike"), "strike_type": s.get("strike_type"),
+            "gates": s.get("gates"), "book": s.get("book"), "book_live": s.get("book_live"),
+            "paper": {"balance": pr.get("balance"), "pnl": pr.get("pnl"), "n": pr.get("n"),
+                      "wins": pr.get("wins"), "losses": pr.get("losses"), "open": pr.get("open"),
+                      "cfg": f"${float(st.get('PAPER_STAKE') or 0):,.0f} per call · max price "
+                             f"${eng.MAX_ENTRY_PRICE:.2f} · {st.get('PAPER_TAKE')}"},
+            "calls": calls, "events": evs,
+            "series": [p for i, p in enumerate(series) if i % 3 == 0 or i == len(series) - 1],
+        }
 
     def reset_paper(self):
         if QMessageBox.question(self, APP_NAME, "Reset paper trading to the starting balance and count "
@@ -1370,7 +1491,9 @@ class MainWindow(QMainWindow):
             tags = {"headsup": "hourglass_flowing_sand", "call_strong": "rotating_light", "call_pricedin": "eyes",
                     "exit": "warning", "result": "checkered_flag"}.get(kind, "bell")
             prio = "urgent" if kind in ("call_strong", "exit") else ("high" if kind in ("headsup", "call_pricedin") else "default")
-            send_push(st["NTFY_SERVER"], st["NTFY_TOPIC"], f"15M: {title}", body, tags, prio)
+            links = self.phone_links() if st.get("PHONE_ENABLED") else []
+            send_push(st["NTFY_SERVER"], st["NTFY_TOPIC"], f"15M: {title}", body, tags, prio,
+                      click=links[0][1] if links else "")
 
     # ---------- dialogs ----------
     def open_settings(self):
@@ -1380,8 +1503,12 @@ class MainWindow(QMainWindow):
             fresh.update(dlg.settings)
             self.settings = fresh
             try:
+                old = (self.phone.port if self.phone else None)
                 write_settings(fresh)
                 self.events.appendPlainText("Settings saved and applied.")
+                if bool(fresh.get("PHONE_ENABLED")) != bool(self.phone) or \
+                        (self.phone and int(fresh.get("PHONE_PORT") or 8792) != old):
+                    self.start_phone()
             except OSError as e:
                 QMessageBox.warning(self, APP_NAME, f"Couldn't save settings: {e}")
 
@@ -1515,6 +1642,8 @@ class MainWindow(QMainWindow):
 
     def quit_app(self):
         self.quitting = True
+        if getattr(self, "phone", None):
+            self.phone.stop()
         try:
             eng.PRICE_REC.flush()
         except Exception:  # noqa: BLE001
