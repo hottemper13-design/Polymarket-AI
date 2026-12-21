@@ -142,7 +142,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.6.0"
+BOT_VERSION = "2.7.2"
 
 
 def _data_dir() -> str:
@@ -640,7 +640,7 @@ class PolyUS:
 
     def _hit(self, e: Exception) -> bool:
         if "RateLimit" in type(e).__name__ or getattr(e, "status_code", None) == 429:
-            self.cooldown_len = min(max(self.cooldown_len * 2, 30.0), 300.0)
+            self.cooldown_len = min(max(self.cooldown_len * 2, 20.0), 90.0)
             self.cooldown_until = now() + self.cooldown_len
             log(f"Polymarket rate limit hit - pausing Polymarket requests for {self.cooldown_len:.0f}s")
             return True
@@ -1035,7 +1035,11 @@ def _evaluate(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
     # Gate 5: fee-adjusted edge
     ask = (bk.up_ask() if direction == "UP" else bk.down_ask()) if bk else None
     if ask is None or not (0.0 < ask < 1.0):
-        rd.state, rd.skip_reason = "SKIP", "NO_ASK_PRICE"
+        has_book = bk is not None and (bk.best_bid is not None or bk.best_ask is not None)
+        if has_book:   # the favored side has no sellers: market already ~$0.99, nothing to buy
+            rd.state, rd.skip_reason = "SKIP", f"PRICE_TOO_HIGH({direction} no sellers, market ~0.99)"
+        else:
+            rd.state, rd.skip_reason = "SKIP", "NO_ORDER_BOOK"
         return
     if ask > MAX_ENTRY_PRICE + 1e-9:
         rd.state, rd.skip_reason = "SKIP", (f"PRICE_TOO_HIGH({direction} ask {ask:.2f} > "
@@ -1514,7 +1518,7 @@ def gate_status(rd: Round) -> list[str]:
         return st
     r = rd.skip_reason or ""
     order = [("OUTSIDE_TIMING", 0), ("NO_MARKET", 0), ("NO_STRIKE", 0), ("INSUFFICIENT", 1),
-             ("NO_SPOT", 0), ("HIGH_VOL", 1), ("TOO_CLOSE", 2), ("SIGNALS", 3), ("NO_ASK", 4), ("PRICE_TOO_HIGH", 4)]
+             ("NO_SPOT", 0), ("HIGH_VOL", 1), ("TOO_CLOSE", 2), ("SIGNALS", 3), ("NO_ASK", 4), ("NO_ORDER_BOOK", 4), ("PRICE_TOO_HIGH", 4)]
     fail_at = next((i for key, i in order if r.startswith(key)), None)
     if fail_at is None:
         return ["wait"] * 5
@@ -1644,7 +1648,9 @@ class BookStream:
         self.connected = False
         self.updates = 0
 
-    def fresh_for(self, slug: Optional[str], max_age: float = 20.0) -> Optional[Book]:
+    def fresh_for(self, slug: Optional[str], max_age: float = 600.0) -> Optional[Book]:
+        """The stream only sends when the book changes, so a quiet book is still current
+        as long as the connection is up and subscribed to this market."""
         if self.connected and self.book is not None and slug and self.slug == slug \
                 and now() - self.ts <= max_age:
             return self.book
