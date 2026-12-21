@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.7.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.7.1"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -184,11 +184,33 @@ def log_error(msg: str) -> None:
         pass
 
 
+_PUSH = requests.Session()               # keep-alive: no new TLS handshake per alert
+_PUSH_POOL = None
+
+
+def _pool():
+    global _PUSH_POOL
+    if _PUSH_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _PUSH_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="push")
+    return _PUSH_POOL
+
+
+def warm_push(server):
+    """Keep the connection to the ntfy server open so the next alert goes out instantly."""
+    def go():
+        try:
+            _PUSH.head(server.rstrip("/") + "/v1/health", timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
+    _pool().submit(go)
+
+
 def send_push(server, topic, title, body, tags="chart_with_upwards_trend", priority="high",
               blocking=False, click=""):
     def go():
         try:
-            r = requests.post(f"{server.rstrip('/')}/{topic}", data=body.encode("utf-8"),
+            r = _PUSH.post(f"{server.rstrip('/')}/{topic}", data=body.encode("utf-8"),
                               headers={"Title": title.encode("latin-1", "replace").decode("latin-1"),
                                        "Priority": priority, "Tags": tags,
                                        **({"Click": click} if click else {})}, timeout=10)
@@ -199,7 +221,7 @@ def send_push(server, topic, title, body, tags="chart_with_upwards_trend", prior
             return False, str(exc)
     if blocking:
         return go()
-    threading.Thread(target=go, daemon=True).start()
+    _pool().submit(go)
     return True, "queued"
 
 
@@ -1117,7 +1139,14 @@ class MainWindow(QMainWindow):
         # ---- engine + alerts
         self.bridge = AlertBridge()
         self.bridge.alert.connect(self.on_alert)
+        self.phone_link_cache = ""
+        eng.LISTENERS.append(self.push_now)                          # phone first, instantly
         eng.LISTENERS.append(lambda k, t, b: self.bridge.alert.emit(k, t, b))
+        self.warm_timer = QTimer(self)                               # keep ntfy connection warm
+        self.warm_timer.timeout.connect(lambda: warm_push(self.settings.get("NTFY_SERVER", "https://ntfy.sh"))
+                                        if self.settings.get("NTFY_ENABLED") else None)
+        self.warm_timer.start(40_000)
+        QTimer.singleShot(3000, lambda: warm_push(self.settings.get("NTFY_SERVER", "https://ntfy.sh")))
         eng.run_in_background()
 
         # ---- updates
@@ -1138,6 +1167,10 @@ class MainWindow(QMainWindow):
         self.phone_cache = {}
         self.phone = None
         self.start_phone()
+        self.refresh_link_cache()
+        self.link_timer = QTimer(self)
+        self.link_timer.timeout.connect(self.refresh_link_cache)
+        self.link_timer.start(60_000)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -1330,6 +1363,13 @@ class MainWindow(QMainWindow):
                 else f"<span style='color:{DIM}'>Each call buys ${float(st.get('PAPER_STAKE') or 0):,.0f} "
                      f"at the ask plus fee. Change it in Settings → Paper.</span>")
 
+    def refresh_link_cache(self):
+        try:
+            links = self.phone_links()
+            self.phone_link_cache = links[0][1] if links else ""
+        except Exception:  # noqa: BLE001
+            self.phone_link_cache = ""
+
     def start_phone(self):
         if self.phone:
             self.phone.stop()
@@ -1487,13 +1527,25 @@ class MainWindow(QMainWindow):
             self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 10000)
         if kind in ("headsup", "call_strong", "call_pricedin") and self.isMinimized():
             self.show_normal()
-        if st.get("NTFY_ENABLED") and st.get("NTFY_TOPIC"):
-            tags = {"headsup": "hourglass_flowing_sand", "call_strong": "rotating_light", "call_pricedin": "eyes",
-                    "exit": "warning", "result": "checkered_flag"}.get(kind, "bell")
-            prio = "urgent" if kind in ("call_strong", "exit") else ("high" if kind in ("headsup", "call_pricedin") else "default")
-            links = self.phone_links() if st.get("PHONE_ENABLED") else []
-            send_push(st["NTFY_SERVER"], st["NTFY_TOPIC"], f"15M: {title}", body, tags, prio,
-                      click=links[0][1] if links else "")
+
+    def wants(self, kind):
+        st = self.settings
+        return bool({"headsup": st.get("ALERT_HEADSUP"),
+                     "call_strong": st.get("ALERT_STRONG"), "call_pricedin": st.get("ALERT_PRICED_IN"),
+                     "exit": st.get("ALERT_EXIT"), "result": st.get("ALERT_RESULTS")}.get(kind, False))
+
+    def push_now(self, kind, title, body):
+        """Runs on the engine thread the moment a call is made: no waiting for the window."""
+        st = self.settings
+        if not (self.wants(kind) and st.get("NTFY_ENABLED") and st.get("NTFY_TOPIC")):
+            return
+        tags = {"headsup": "hourglass_flowing_sand", "call_strong": "rotating_light", "call_pricedin": "eyes",
+                "exit": "warning", "result": "checkered_flag"}.get(kind, "bell")
+        prio = "urgent" if kind in ("call_strong", "exit") else ("high" if kind in ("headsup", "call_pricedin") else "default")
+        link = self.phone_link_cache
+        stamp = datetime.now().strftime("%I:%M:%S %p").lstrip("0")
+        send_push(st["NTFY_SERVER"], st["NTFY_TOPIC"], f"15M: {title}", f"{body}\nSent {stamp}",
+                  tags, prio, click=link if st.get("PHONE_ENABLED") else "")
 
     # ---------- dialogs ----------
     def open_settings(self):
