@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.4.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.5.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -129,6 +129,8 @@ APP_DEFAULTS = {
     "ALERT_HEADSUP": True, "ALERT_STRONG": True, "ALERT_PRICED_IN": True, "ALERT_EXIT": True, "ALERT_RESULTS": False,
     "SOUND": True, "CHECK_UPDATES": True, "AUTO_INSTALL_UPDATES": True, "UPDATE_REPO": "",
     "KEEP_IN_TRAY": True, "SKIPPED_UPDATE": "",
+    "PAPER_BANKROLL": 100.0, "PAPER_STAKE": 10.0, "PAPER_TAKE": "all calls",
+    "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
 }
 
 
@@ -226,6 +228,72 @@ def fmt(v, spec="{:,.2f}", none="—"):
         return spec.format(v) if v is not None else none
     except (ValueError, TypeError):
         return none
+
+
+# =============================================================================
+#  PAPER TRADING  (recomputed from the call log, so settings changes apply to all past calls)
+# =============================================================================
+def paper_results(rows, st, open_call=None, open_bid=None):
+    bank = float(st.get("PAPER_BANKROLL") or 100.0)
+    stake = float(st.get("PAPER_STAKE") or 10.0)
+    strong_only = str(st.get("PAPER_TAKE", "")).startswith("STRONG")
+    follow_exits = str(st.get("PAPER_EXITS", "")).startswith("follow")
+    since = str(st.get("PAPER_START") or "")
+    bal, peak, max_dd = bank, bank, 0.0
+    equity, trades = [bank], []
+    for r in rows:
+        if r.get("result") not in ("WIN", "LOSS") or not r.get("direction"):
+            continue
+        if since and str(r.get("timestamp", "")) < since:
+            continue
+        kind = r.get("call_kind") or ("STRONG" if "STRONG" in str(r.get("decision", "")) else "PRICED_IN")
+        if strong_only and kind != "STRONG":
+            continue
+        ask = eng.to_float(r.get("ask_price"))
+        if not ask or not 0 < ask < 1:
+            continue
+        spend = min(stake, bal)
+        if spend < 1.0:
+            break                                    # busted
+        unit = ask + eng.taker_fee(ask)              # taker at the ask, fee included
+        qty = int(spend / unit * 100) / 100          # Polymarket US allows 0.01 contracts
+        if qty <= 0:
+            continue
+        cost = qty * unit
+        won = r["result"] == "WIN"
+        xb = eng.to_float(r.get("exit_bid"))
+        if follow_exits and xb is not None and 0 < xb < 1:
+            proceeds = qty * (xb - eng.taker_fee(xb))
+            how = f"exit {xb:.2f}"
+        else:
+            proceeds = qty * 1.0 if won else 0.0
+            how = "settled"
+        pnl = proceeds - cost
+        bal += pnl
+        peak = max(peak, bal)
+        max_dd = max(max_dd, peak - bal)
+        equity.append(bal)
+        trades.append({"t": r.get("timestamp", ""), "dir": r["direction"], "qty": qty, "ask": ask,
+                       "cost": cost, "pnl": pnl, "how": how, "won": pnl > 0})
+    wins = [t["pnl"] for t in trades if t["pnl"] > 0]
+    losses = [t["pnl"] for t in trades if t["pnl"] <= 0]
+    out = {"start": bank, "balance": bal, "pnl": bal - bank, "roi": (bal - bank) / bank if bank else 0,
+           "n": len(trades), "wins": len(wins), "losses": len(losses),
+           "avg_win": sum(wins) / len(wins) if wins else None,
+           "avg_loss": sum(losses) / len(losses) if losses else None,
+           "max_dd": max_dd, "equity": equity, "trades": trades, "open": None}
+    if open_call and open_call.get("ask_price"):
+        kind = open_call.get("kind")
+        if not (strong_only and kind != "STRONG"):
+            ask = float(open_call["ask_price"])
+            unit = ask + eng.taker_fee(ask)
+            qty = int(min(stake, bal) / unit * 100) / 100
+            if qty > 0:
+                mark = open_bid if open_bid is not None else ask
+                out["open"] = {"dir": open_call["dir"], "qty": qty, "ask": ask, "cost": qty * unit,
+                               "mark": mark, "unreal": qty * mark - qty * unit,
+                               "if_win": qty * 1.0 - qty * unit}
+    return out
 
 
 # =============================================================================
@@ -453,6 +521,41 @@ class GateRow(QWidget):
             bar.setStyleSheet(f"background:{self.COLORS.get(st, '#2d3540')};border-radius:2px;")
 
 
+class Sparkline(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(54)
+        self.vals = []
+
+    def set(self, vals):
+        self.vals = list(vals)
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(2, 4, -2, -4)
+        v = self.vals
+        if len(v) < 2:
+            p.setPen(QColor(DIM))
+            p.setFont(QFont("Segoe UI", 8))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "equity curve appears after the first settled call")
+            return
+        lo, hi = min(v), max(v)
+        if hi - lo < 1e-9:
+            hi, lo = hi + 1, lo - 1
+        X = lambda i: r.left() + i / (len(v) - 1) * r.width()
+        Y = lambda x: r.bottom() - (x - lo) / (hi - lo) * r.height()
+        p.setPen(QPen(QColor("#2d3540"), 1, Qt.PenStyle.DashLine))
+        p.drawLine(QPointF(r.left(), Y(v[0])), QPointF(r.right(), Y(v[0])))
+        col = QColor(UP if v[-1] >= v[0] else DOWN)
+        path = QPainterPath(QPointF(X(0), Y(v[0])))
+        for i, x in enumerate(v[1:], 1):
+            path.lineTo(X(i), Y(x))
+        p.setPen(QPen(col, 2))
+        p.drawPath(path)
+
+
 # =============================================================================
 #  SETTINGS
 # =============================================================================
@@ -491,6 +594,12 @@ SPEC = {
         ("ALERT_EXIT", "Alert when the advisor says EXIT EARLY", "bool", None),
         ("ALERT_RESULTS", "Alert with each call's result", "bool", None),
         ("SOUND", "Play a sound on alerts", "bool", None),
+    ],
+    "Paper": [
+        ("PAPER_BANKROLL", "Starting balance ($)", "float", (1, 1_000_000, 50, 2)),
+        ("PAPER_STAKE", "Amount per call ($, includes fee)", "float", (1, 100_000, 5, 2)),
+        ("PAPER_TAKE", "Which calls to take", "choice", ["all calls", "STRONG only"]),
+        ("PAPER_EXITS", "How to exit", "choice", ["hold to settlement", "follow EXIT EARLY advice"]),
     ],
     "App": [
         ("CHECK_UPDATES", "Check GitHub for updates", "bool", None),
@@ -855,6 +964,40 @@ class MainWindow(QMainWindow):
         left.addWidget(calls, 1)
         self.calls_sig = None
 
+        # ---- paper trading
+        pc = Card()
+        ph = QHBoxLayout()
+        ph.addWidget(lbl("PAPER TRADING", "cardTitle"))
+        ph.addStretch()
+        self.paper_cfg = lbl("", css=f"color:{DIM};font-size:8.5pt;")
+        ph.addWidget(self.paper_cfg)
+        rb = QPushButton("Reset")
+        rb.setToolTip("Start counting from now with the starting balance")
+        rb.clicked.connect(self.reset_paper)
+        ph.addWidget(rb)
+        pc.lay.addLayout(ph)
+        prow = QHBoxLayout()
+        prow.setSpacing(10)
+        self.p_bal = StatBox("Balance", big=20)
+        self.p_pnl = StatBox("Profit / loss", big=20)
+        self.p_roi = StatBox("Return", big=20)
+        for b in (self.p_bal, self.p_pnl, self.p_roi):
+            prow.addWidget(b)
+        pc.lay.addLayout(prow)
+        prow2 = QHBoxLayout()
+        prow2.setSpacing(10)
+        self.p_n = StatBox("Trades  W / L", big=14)
+        self.p_avg = StatBox("Avg win / loss", big=14)
+        self.p_dd = StatBox("Max drawdown", big=14)
+        for b in (self.p_n, self.p_avg, self.p_dd):
+            prow2.addWidget(b)
+        pc.lay.addLayout(prow2)
+        self.p_spark = Sparkline()
+        pc.lay.addWidget(self.p_spark)
+        self.p_open = lbl("", css="font-size:9.5pt;", wrap=True)
+        pc.lay.addWidget(self.p_open)
+        right.addWidget(pc)
+
         # ---- today
         today = Card("Today")
         st = QHBoxLayout()
@@ -1085,10 +1228,57 @@ class MainWindow(QMainWindow):
         self.drv["Signals"].set((s.get("signals") or "--").split(" ")[-1].strip("()") or "--", None, 14)
 
         self.refresh_calls(s)
+        self.refresh_paper(s)
         self.chart.update_snap(s)
         if self.tray:
             self.tray.setToolTip(f"15M Poly AI\n{head}  ·  {int(sec_left)//60}:{int(sec_left)%60:02d} left")
         self.maybe_auto_install(s, sec_left)
+
+    def refresh_paper(self, s):
+        st = self.settings
+        bk = s.get("book") or {}
+        open_call, open_bid = None, None
+        if s.get("call_dir"):
+            c = s.get("call") or {}
+            open_call = {"dir": s["call_dir"], "ask_price": c.get("ask_price"), "kind": s.get("call_kind")}
+            if s["call_dir"] == "UP":
+                open_bid = bk.get("bid")
+            elif bk.get("ask") is not None:
+                open_bid = round(1 - bk["ask"], 4)
+        r = paper_results(list(eng.HISTORY), st, open_call, open_bid)
+        money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
+        self.p_bal.set(f"${r['balance']:,.2f}", None, 20)
+        self.p_pnl.set(money(r["pnl"]), UP if r["pnl"] >= 0 else DOWN, 20)
+        self.p_roi.set(f"{r['roi']:+.1%}", UP if r["roi"] >= 0 else DOWN, 20)
+        self.p_n.set(f"{r['n']}   {r['wins']} / {r['losses']}", None, 14)
+        aw, al = r["avg_win"], r["avg_loss"]
+        self.p_avg.set(f"{money(aw) if aw is not None else '--'} / {money(al) if al is not None else '--'}", None, 14)
+        self.p_dd.set(f"-${r['max_dd']:,.2f}" if r["max_dd"] else "$0.00", DOWN if r["max_dd"] else None, 14)
+        self.p_spark.set(r["equity"])
+        since = st.get("PAPER_START")
+        self.paper_cfg.setText(f"${float(st.get('PAPER_STAKE') or 0):,.0f}/call · {st.get('PAPER_TAKE')} · "
+                               f"{'exit on advice' if str(st.get('PAPER_EXITS','')).startswith('follow') else 'hold'}"
+                               + (f" · since {since[5:16]}" if since else ""))
+        o = r["open"]
+        if o:
+            col = UP if o["unreal"] >= 0 else DOWN
+            self.p_open.setText(
+                f"<b>Open:</b> <span style='color:{UP if o['dir'] == 'UP' else DOWN};font-weight:700'>{o['dir']}</span> "
+                f"{o['qty']:.2f} @ {o['ask']:.2f} (cost ${o['cost']:.2f}) · now {o['mark']:.2f} · "
+                f"<span style='color:{col}'>{money(o['unreal'])}</span> · if it wins {money(o['if_win'])}")
+        else:
+            last = r["trades"][-1] if r["trades"] else None
+            self.p_open.setText(
+                f"<span style='color:{DIM}'>Last: {last['dir']} {money(last['pnl'])} ({last['how']})</span>" if last
+                else f"<span style='color:{DIM}'>Each call buys ${float(st.get('PAPER_STAKE') or 0):,.0f} "
+                     f"at the ask plus fee. Change it in Settings → Paper.</span>")
+
+    def reset_paper(self):
+        if QMessageBox.question(self, APP_NAME, "Reset paper trading to the starting balance and count "
+                                "only calls from now on?\n(Your call log is kept.)") != QMessageBox.StandardButton.Yes:
+            return
+        self.settings["PAPER_START"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        write_settings(self.settings)
 
     def refresh_calls(self, s):
         rows = [r for r in eng.HISTORY if r.get("direction")][-30:]

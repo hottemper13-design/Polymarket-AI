@@ -141,7 +141,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.4.0"
+BOT_VERSION = "2.5.0"
 
 
 def _data_dir() -> str:
@@ -224,7 +224,7 @@ CSV_FIELDS = [
     "timestamp", "slug", "strike", "strike_type", "spot_at_call", "seconds_left",
     "model_prob", "ask_price", "net_edge", "decision", "direction", "signals",
     "skip_reason", "settlement_avg", "actual_outcome", "outcome_source", "result",
-    "paper_pnl", "rolling_win_rate",
+    "paper_pnl", "rolling_win_rate", "call_kind", "bid_at_call", "exit_bid", "exit_sec_left",
 ]
 
 
@@ -1110,6 +1110,9 @@ def advise(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
     bid = (bk.up_bid() if rd.call_dir == "UP" else bk.down_bid()) if bk else None
     if sec_left <= 60 and (p < EXIT_IF_P_BELOW or (bid is not None and bid - p >= EXIT_IF_BID_ABOVE_P)):
         verdict = "EXIT EARLY"
+        if bid is not None and "exit_bid" not in rd.call_snapshot:   # first exit signal: the paper exit price
+            rd.call_snapshot["exit_bid"] = round(bid, 4)
+            rd.call_snapshot["exit_sec_left"] = int(sec_left)
     else:
         verdict = "HOLD TO SETTLEMENT"
     proj = f" proj_avg={mean:,.2f}" if mean is not None else ""
@@ -1316,6 +1319,11 @@ def ensure_csv() -> None:
     elif not body.lstrip("\ufeff").startswith(header.split(",")[0] + ","):
         with open(CSV_PATH, "w", newline="", encoding="utf-8") as f:   # header was missing
             f.write(header + "\r\n" + body)
+    else:
+        first, _, rest = body.lstrip("\ufeff").partition("\n")
+        if first.strip() != header:                                    # new columns added: upgrade header
+            with open(CSV_PATH, "w", newline="", encoding="utf-8") as f:
+                f.write(header + "\r\n" + rest)
 
 
 def write_csv(row: dict) -> None:
@@ -1401,6 +1409,8 @@ async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -
         "actual_outcome": outcome or "", "outcome_source": source, "result": result,
         "paper_pnl": round(pnl, 4) if result else "",
         "rolling_win_rate": f"{stats.win_rate:.4f}" if stats.win_rate is not None else "",
+        "call_kind": rd.call_kind or "", "bid_at_call": snap.get("bid_at_call", ""),
+        "exit_bid": snap.get("exit_bid", ""), "exit_sec_left": snap.get("exit_sec_left", ""),
     }
     write_csv(row)
     HISTORY.append(row)
