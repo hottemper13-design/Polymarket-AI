@@ -123,6 +123,7 @@ HEADS_UP_STABLE_SEC = 15           # same direction for this long before alertin
 # Edge
 TAKER_FEE_COEF = 0.11              # Tier 1: fee = 0.11 * contracts * p * (1 - p)
 MIN_NET_EDGE = 0.04
+MAX_ENTRY_PRICE = 0.80             # never call (or paper trade) when the contract costs more than this
 
 # Exit advisor
 EXIT_IF_P_BELOW = 0.60             # advise EXIT EARLY if live P_win falls below this ...
@@ -141,7 +142,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.5.0"
+BOT_VERSION = "2.6.0"
 
 
 def _data_dir() -> str:
@@ -168,7 +169,7 @@ SETTING_KEYS = [
     "SIGMA_FLOOR_BPS", "MAX_SIGMA_1M_BPS", "MAX_STRIKE_CROSSES_5M", "MAX_JUMP_15S_SIGMAS",
     "MIN_CUSHION_OFFICIAL", "MIN_CUSHION_ESTIMATED", "ESTIMATED_STRIKE_EXTRA_P",
     "MOMENTUM_REVERSAL_SIGMAS", "EMA_FAST", "EMA_SLOW", "EMA_BAR_SEC", "BOOK_LEVELS",
-    "BOOK_MIN_IMBALANCE", "BOOK_WALL_MULT", "MIN_SIGNALS", "TAKER_FEE_COEF", "MIN_NET_EDGE",
+    "BOOK_MIN_IMBALANCE", "BOOK_WALL_MULT", "MIN_SIGNALS", "TAKER_FEE_COEF", "MIN_NET_EDGE", "MAX_ENTRY_PRICE",
     "EXIT_IF_P_BELOW", "EXIT_IF_BID_ABOVE_P", "BOOK_POLL_FAST_SEC", "BOOK_POLL_SLOW_SEC",
     "DASHBOARD_SEC", "LOG_DIR", "RESEARCH_LOG",
     "HEADS_UP_LEAD_SEC", "HEADS_UP_MIN_P", "HEADS_UP_STABLE_SEC",
@@ -867,6 +868,8 @@ class Round:
     hu_dir_since: dict = field(default_factory=dict)   # direction -> time it became favored
     hu_sent: set = field(default_factory=set)
     headsup: str = ""
+    last_window_reason: str = ""                          # final skip reason seen while calls were open
+    window_reasons: dict = field(default_factory=dict)    # how often each skip reason held
     book_task: Any = None
 
 
@@ -943,6 +946,15 @@ def max_recent_jump_sigmas(feeds: SpotFeeds, sigma_1m: float) -> float:
 
 def evaluate(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
     """Fill rd.state / skip_reason / p_win etc. Locks a call when all gates pass."""
+    _evaluate(rd, feeds, sec_left)
+    if (not rd.call_dir and rd.skip_reason and EVAL_MIN_SEC_LEFT <= sec_left <= EVAL_MAX_SEC_LEFT
+            and not rd.skip_reason.startswith("OUTSIDE_TIMING")):
+        rd.window_reasons[rd.skip_reason.split("(")[0]] = rd.window_reasons.get(
+            rd.skip_reason.split("(")[0], 0) + 1
+        rd.last_window_reason = rd.skip_reason
+
+
+def _evaluate(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
     spot = feeds.composite()
     avg60 = feeds.rolling60()
     rd.skip_reason = ""
@@ -1025,6 +1037,10 @@ def evaluate(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
     if ask is None or not (0.0 < ask < 1.0):
         rd.state, rd.skip_reason = "SKIP", "NO_ASK_PRICE"
         return
+    if ask > MAX_ENTRY_PRICE + 1e-9:
+        rd.state, rd.skip_reason = "SKIP", (f"PRICE_TOO_HIGH({direction} ask {ask:.2f} > "
+                                            f"{MAX_ENTRY_PRICE:.2f}, p={p_win:.2f})")
+        return
     fee = taker_fee(ask)
     net_edge = p_win - ask - fee
     kind = "STRONG" if net_edge >= MIN_NET_EDGE else "PRICED_IN"
@@ -1081,6 +1097,9 @@ def heads_up(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
     eta = max(0, int(sec_left - EVAL_MAX_SEC_LEFT))
     bk = rd.book
     ask = (bk.up_ask() if direction == "UP" else bk.down_ask()) if bk else None
+    if ask is not None and ask > MAX_ENTRY_PRICE + 1e-9:
+        rd.headsup = ""
+        return                      # too expensive to be a call: no heads-up
     when = f"call window opens in {eta}s" if eta > 0 else "call window is OPEN"
     rd.headsup = (f"{direction} setup forming - P(win) {p:.0%}, BTC ${abs(spot - rd.strike):,.0f} "
                   f"{'above' if direction == 'UP' else 'below'} strike, {when}"
@@ -1334,6 +1353,16 @@ def write_csv(row: dict) -> None:
         log(f"CSV write failed: {e}")
 
 
+def skip_summary(rd: "Round") -> str:
+    """Why a round got no call: the last in-window reason plus the share of time each held."""
+    if not rd.window_reasons:
+        return rd.last_window_reason or rd.skip_reason
+    tot = sum(rd.window_reasons.values())
+    mix = ", ".join(f"{k} {v / tot:.0%}" for k, v in
+                    sorted(rd.window_reasons.items(), key=lambda kv: -kv[1]))
+    return f"{rd.last_window_reason} | {mix}"
+
+
 async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -> None:
     """After close: determine outcome (official if available, else synthetic) and log the row."""
     await asyncio.sleep(3)
@@ -1404,7 +1433,7 @@ async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -
         "model_prob": snap.get("model_prob", round(rd.p_win, 4) if rd.p_win else ""),
         "ask_price": snap.get("ask_price", ""), "net_edge": snap.get("net_edge", ""),
         "decision": snap.get("decision", "SKIP"), "direction": rd.call_dir or "",
-        "signals": snap.get("signals", rd.signals), "skip_reason": "" if rd.call_dir else rd.skip_reason,
+        "signals": snap.get("signals", rd.signals), "skip_reason": "" if rd.call_dir else skip_summary(rd),
         "settlement_avg": synth_avg if synth_avg is not None else "",
         "actual_outcome": outcome or "", "outcome_source": source, "result": result,
         "paper_pnl": round(pnl, 4) if result else "",
@@ -1485,7 +1514,7 @@ def gate_status(rd: Round) -> list[str]:
         return st
     r = rd.skip_reason or ""
     order = [("OUTSIDE_TIMING", 0), ("NO_MARKET", 0), ("NO_STRIKE", 0), ("INSUFFICIENT", 1),
-             ("NO_SPOT", 0), ("HIGH_VOL", 1), ("TOO_CLOSE", 2), ("SIGNALS", 3), ("NO_ASK", 4)]
+             ("NO_SPOT", 0), ("HIGH_VOL", 1), ("TOO_CLOSE", 2), ("SIGNALS", 3), ("NO_ASK", 4), ("PRICE_TOO_HIGH", 4)]
     fail_at = next((i for key, i in order if r.startswith(key)), None)
     if fail_at is None:
         return ["wait"] * 5

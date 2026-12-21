@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.5.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.6.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -250,7 +250,7 @@ def paper_results(rows, st, open_call=None, open_bid=None):
         if strong_only and kind != "STRONG":
             continue
         ask = eng.to_float(r.get("ask_price"))
-        if not ask or not 0 < ask < 1:
+        if not ask or not 0 < ask < 1 or ask > eng.MAX_ENTRY_PRICE + 1e-9:
             continue
         spend = min(stake, bal)
         if spend < 1.0:
@@ -282,7 +282,7 @@ def paper_results(rows, st, open_call=None, open_bid=None):
            "avg_win": sum(wins) / len(wins) if wins else None,
            "avg_loss": sum(losses) / len(losses) if losses else None,
            "max_dd": max_dd, "equity": equity, "trades": trades, "open": None}
-    if open_call and open_call.get("ask_price"):
+    if open_call and open_call.get("ask_price") and float(open_call["ask_price"]) <= eng.MAX_ENTRY_PRICE + 1e-9:
         kind = open_call.get("kind")
         if not (strong_only and kind != "STRONG"):
             ask = float(open_call["ask_price"])
@@ -568,6 +568,7 @@ SPEC = {
         ("MAX_STRIKE_CROSSES_5M", "Skip if price crossed strike more than (times / 5 min)", "int", (0, 50)),
         ("MIN_SIGNALS", "Signals that must agree (of 4)", "int", (1, 4)),
         ("MIN_NET_EDGE", "Edge needed for STRONG BUY (after fees)", "float", (0, 0.5, 0.01, 2)),
+        ("MAX_ENTRY_PRICE", "Max contract price for a call ($)", "float", (0.05, 0.99, 0.01, 2)),
         ("EVAL_MAX_SEC_LEFT", "Start calling at (seconds left)", "int", (66, 840)),
         ("EVAL_MIN_SEC_LEFT", "Stop calling at (seconds left)", "int", (60, 600)),
         ("Z_MODEL", "Probability model", "choice", ["spec", "averaged"]),
@@ -1208,7 +1209,8 @@ class MainWindow(QMainWindow):
         self.stat["Win rate"].setText(fmt(wr, "{:.1%}", "--"))
         self.guards_lbl.setText(
             f"Mode: {'LIVE trading' if live else 'call only (no orders)'}  ·  needs model ≥ "
-            f"{s.get('min_p', 0.78):.0%} and edge ≥ {s.get('min_edge', 0.04) * 100:.0f}pp for STRONG  ·  "
+            f"{s.get('min_p', 0.78):.0%}, price ≤ ${eng.MAX_ENTRY_PRICE:.2f}, edge ≥ "
+            f"{s.get('min_edge', 0.04) * 100:.0f}pp for STRONG  ·  "
             f"API key: {'found' if s.get('authed') else 'not set'}")
 
         # feeds + drivers
@@ -1256,7 +1258,7 @@ class MainWindow(QMainWindow):
         self.p_dd.set(f"-${r['max_dd']:,.2f}" if r["max_dd"] else "$0.00", DOWN if r["max_dd"] else None, 14)
         self.p_spark.set(r["equity"])
         since = st.get("PAPER_START")
-        self.paper_cfg.setText(f"${float(st.get('PAPER_STAKE') or 0):,.0f}/call · {st.get('PAPER_TAKE')} · "
+        self.paper_cfg.setText(f"${float(st.get('PAPER_STAKE') or 0):,.0f}/call · ≤${eng.MAX_ENTRY_PRICE:.2f} · {st.get('PAPER_TAKE')} · "
                                f"{'exit on advice' if str(st.get('PAPER_EXITS','')).startswith('follow') else 'hold'}"
                                + (f" · since {since[5:16]}" if since else ""))
         o = r["open"]

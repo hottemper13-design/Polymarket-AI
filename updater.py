@@ -65,9 +65,41 @@ def _headers(current_version):
 
 
 def check_latest(repo: str, current_version: str):
-    """Return UpdateInfo for the latest release, or None if there is none."""
+    """Newest release. Uses github.com's own release pages first (no API rate limit shared
+    with other apps on this connection); falls back to the GitHub API."""
     if not valid_repo(repo):
         raise UpdateError("Update source is not set (expected owner/repo).")
+    try:
+        info = check_latest_web(repo, current_version)
+        if info is not None:
+            return info
+    except Exception:  # noqa: BLE001 - fall back to the API below
+        pass
+    return check_latest_api(repo, current_version)
+
+
+def check_latest_web(repo: str, current_version: str):
+    hdr = {"User-Agent": f"{APP_STEM}/{current_version}"}
+    r = requests.get(f"https://github.com/{repo}/releases/latest", headers=hdr,
+                     allow_redirects=False, timeout=TIMEOUT)
+    loc = r.headers.get("Location", "")
+    m = re.search(r"/releases/tag/([^/?#]+)$", loc)
+    if r.status_code not in (301, 302, 303, 307, 308) or not m:
+        return None
+    tag = m.group(1)
+    base = f"https://github.com/{repo}/releases/download/{tag}/"
+    t = requests.get(base + CHECKSUM_NAME, headers=hdr, timeout=TIMEOUT)
+    if t.status_code != 200:
+        return None
+    sha = (t.text.strip().split() or [""])[0].lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise UpdateError("Release has no valid SHA-256 checksum; refusing to install it.")
+    return UpdateInfo(version=".".join(map(str, parse_version(tag))), tag=tag, notes="",
+                      url=base + ASSET_NAME, sha256=sha, size=0,
+                      page_url=f"https://github.com/{repo}/releases/tag/{tag}")
+
+
+def check_latest_api(repo: str, current_version: str):
     r = requests.get(f"https://api.github.com/repos/{repo}/releases/latest",
                      headers=_headers(current_version), timeout=TIMEOUT)
     if r.status_code == 404:
