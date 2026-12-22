@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.7.2"                    # stamped from the git tag by the release build
+APP_VERSION = "2.7.3"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -1403,6 +1403,7 @@ class MainWindow(QMainWindow):
             low = text.lower()
             ck = ("LIVE" if text.startswith((">>>", "HEADS-UP")) else
                   "UP" if ("result" in low and "win" in low) else
+                  "" if ("disconnected" in low or "reconnect" in low) else
                   "DOWN" if any(w in low for w in ("loss", "error", "crash", "failed")) else
                   "WARN" if any(w in low for w in ("rate limit", "advisor", "estimated")) else "")
             evs.append({"t": ts.strip("[").replace("Z", "")[-8:], "x": text, "c": ck})
@@ -1501,6 +1502,8 @@ class MainWindow(QMainWindow):
                 style = f"color:{LIVE}"
             elif "result" in low and "win" in low:
                 style = f"color:{UP}"
+            elif "disconnected" in low or "reconnect" in low:
+                style = f"color:{DIM}"           # routine: feeds drop and come back in seconds
             elif "loss" in low or "error" in low or "crash" in low or "failed" in low or "refused" in low:
                 style = f"color:{DOWN}"
             elif "rate limit" in low or "estimated" in low or "advisor" in low or "timed out" in low:

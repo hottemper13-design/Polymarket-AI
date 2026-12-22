@@ -133,7 +133,7 @@ EXIT_IF_BID_ABOVE_P = 0.03         # ... or if the bid exceeds P_win by this muc
 SPOT_STALE_SEC = 5.0
 BOOK_POLL_FAST_SEC = 3.0         # order book refresh while calls/advice matter (last ~5 min)
 BOOK_POLL_SLOW_SEC = 15.0        # order book refresh earlier in the round
-DISCOVERY_RETRY_SEC = 10.0
+DISCOVERY_RETRY_SEC = 6.0
 RESEARCH_LOG = True                # save research data (checkpoints, 1s prices, strike accuracy)
 RESEARCH_CHECKPOINTS = [600, 420, 300, 240, 180, 120, 90, 65, 30, 10]   # seconds left
 DASHBOARD_SEC = 5.0
@@ -142,7 +142,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.7.2"
+BOT_VERSION = "2.7.3"
 
 
 def _data_dir() -> str:
@@ -688,6 +688,8 @@ class PolyUS:
             "categories": ["crypto"], "active": True, "closed": False, "limit": 100}))
         attempts.append(lambda: self.client.search.query({
             "query": "Bitcoin Up or Down 15", "status": "active", "limit": 50}))
+        if sid is not None:
+            attempts = attempts[:1]          # the series query is exact; fallbacks only cost requests
         for fn in attempts:
             try:
                 r = fn()
@@ -779,6 +781,8 @@ class PolyUS:
         except Exception as e:
             if self._hit(e):
                 return None
+            if "NotFound" in type(e).__name__ or getattr(e, "status_code", None) == 404:
+                return None                  # listed a moment before its order book exists
             log(f"book {slug} failed: {err_text(e)}")
             return None
         md = dget(r, "marketData", default=r) or {}
@@ -862,6 +866,7 @@ class Round:
     fill_px: Optional[float] = None
     finalized: bool = False
     disc_task: Any = None
+    waiting_logged: bool = False
     book_live: bool = False
     cps: list = field(default_factory=list)       # research snapshots at checkpoints
     cp_done: set = field(default_factory=set)
@@ -1684,6 +1689,10 @@ async def book_stream_loop(bs: BookStream, pm: PolyUS) -> None:
                     if bs.want != bs.slug:
                         if rid:
                             await ws.send(json.dumps({"unsubscribe": {"requestId": rid}}))
+                            rid = None
+                        if not bs.want:              # new round, market not listed yet: wait
+                            bs.slug, bs.book = None, None
+                            continue
                         n += 1
                         rid = f"book-{n}"
                         await ws.send(json.dumps({"subscribe": {
@@ -1730,8 +1739,9 @@ async def discover_task(rd: Round, pm: PolyUS, feeds: SpotFeeds) -> None:
                 if info.get("strike"):
                     rd.strike, rd.strike_type = round(info["strike"], 2), "OFFICIAL"
                 log(f"Market: {rd.slug}  strike={rd.strike} [{rd.strike_type}]")
-            else:
-                log("No Polymarket US market found for this round yet - retrying")
+            elif not rd.waiting_logged:
+                rd.waiting_logged = True
+                log("Waiting for Polymarket to list this round (usually ~40s after it opens)")
         elif rd.strike_type != "OFFICIAL":
             st = await asyncio.wait_for(asyncio.to_thread(pm.refresh_strike, rd.slug, rd.event_slug), 30)
             if st:
