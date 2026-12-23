@@ -156,7 +156,7 @@ canvas{width:100%;height:150px;display:block}
 .log div{white-space:pre-wrap}.log .t{color:#566170}
 .flash{animation:fl 1s 3}@keyframes fl{50%{background:#24303f}}
 </style></head><body>
-<header><h1><b>15M</b> Poly AI</h1><span class="badge" id="mode">CALL ONLY</span><span class="dot" id="dot"></span></header>
+<header><h1><b>15M + 5M</b> Poly AI</h1><span class="badge" id="mode">CALL ONLY</span><span class="dot" id="dot"></span></header>
 <main>
  <section class="card" id="heroCard">
   <div class="hero">
@@ -172,6 +172,16 @@ canvas{width:100%;height:150px;display:block}
    <div><span>Distance</span><b id="dist">--</b></div>
   </div>
   <div class="gates" id="gates"></div>
+ </section>
+ <section class="card" id="m5card" style="display:none"><h2>5-minute · 5M Poly AI</h2>
+  <div class="hero"><div class="clock num" id="m5clock" style="font-size:34px">--:--</div>
+   <div style="min-width:0"><div class="verdict" id="m5v" style="font-size:20px;color:var(--dim)">--</div>
+   <div class="reason" id="m5r"></div></div></div>
+  <div class="bar"><i id="m5pin" style="left:50%"></i></div>
+  <div class="barlbl"><span>DOWN</span><span id="m5pup" class="num">P(Up) --</span><span>UP</span></div>
+  <div class="kv num"><div><span>UP ask · edge</span><b id="m5up">--</b></div>
+   <div><span>DOWN ask · edge</span><b id="m5dn">--</b></div><div><span>W/L · day</span><b id="m5wl">--</b></div></div>
+  <div class="calls num" id="m5calls" style="margin-top:8px"></div>
  </section>
  <section class="card"><h2>Polymarket book &amp; edge</h2>
   <div class="sides num"><div class="side up" id="sUP"></div><div class="side down" id="sDOWN"></div></div>
@@ -235,14 +245,30 @@ function render(){
   $('popen').innerHTML=P.open?`Open: <b style="color:${P.open.dir==='UP'?COL.UP:COL.DOWN}">${P.open.dir}</b> ${P.open.qty.toFixed(2)} @ ${P.open.ask.toFixed(2)} · now ${P.open.mark.toFixed(2)} · <span style="color:${P.open.unreal>=0?COL.UP:COL.DOWN}">${money(P.open.unreal)}</span> · if win ${money(P.open.if_win)}`:esc(P.cfg||'');
   $('calls').innerHTML=(S.calls||[]).length?S.calls.map(c=>`<div><span>${esc(c.time)} <span class="tag ${c.dir}">${c.dir}</span> @ ${c.ask}</span><span style="color:${c.result==='WIN'?COL.UP:(c.result==='LOSS'?COL.DOWN:COL.DIM)}">${esc(c.result)} ${c.pnl==null?'':money(c.pnl)}</span></div>`).join(''):'<div class="small">No calls yet</div>';
   const lg=$('log');lg.innerHTML=(S.events||[]).slice().reverse().map(e=>`<div><span class="t">${esc(e.t)}</span> <span style="color:${COL[e.c]||'var(--text)'}">${esc(e.x)}</span></div>`).join('');
+  render5();
   $('foot').textContent=`v${S.version} · updated ${new Date().toLocaleTimeString()}`;
   draw();
+}
+let last5='';
+function render5(){
+  const m=S.m5,card=$('m5card');if(!m){card.style.display='none';return}card.style.display='';
+  const v=m.verdict||'--';$('m5v').textContent=v;
+  $('m5v').style.color=v.startsWith('CALLED')?(v.includes('UP')?COL.UP:COL.DOWN):(v.startsWith('WATCH')?COL.LIVE:(v==='OFFLINE'?COL.WARN:COL.DIM));
+  $('m5r').textContent=m.ok?(m.reason||''):'5M engine not running';
+  $('m5pin').style.left=(m.p_up==null?50:m.p_up*100)+'%';$('m5pup').textContent='P(Up) '+(m.p_up==null?'--':Math.round(m.p_up*100)+'%');
+  const se=x=>x&&x.ask!=null?`${x.ask.toFixed(2)} · <span style="color:${(x.edge||0)>0?COL.UP:COL.DOWN}">${x.edge==null?'--':((x.edge>=0?'+':'')+(x.edge*100).toFixed(0)+'pp')}</span>`:'--';
+  $('m5up').innerHTML=se(m.up);$('m5dn').innerHTML=se(m.down);
+  $('m5wl').innerHTML=m.wins==null?'--':`${m.wins}/${m.losses} · <span style="color:${(m.day_pnl||0)>=0?COL.UP:COL.DOWN}">${money(m.day_pnl||0)}</span>`;
+  $('m5calls').innerHTML=(m.calls||[]).slice(0,4).map(c=>`<div><span>${esc(c.time)} <span class="tag ${c.dir}">${c.dir}</span> @ ${c.ask==null?'--':Number(c.ask).toFixed(2)}</span><span style="color:${c.result==='WIN'?COL.UP:(c.result==='LOSS'?COL.DOWN:COL.DIM)}">${esc(c.result||'')} ${typeof c.pnl==='number'?money(c.pnl):''}</span></div>`).join('');
+  if(v.startsWith('CALLED')&&v!==last5){card.classList.remove('flash');void card.offsetWidth;card.classList.add('flash');if(navigator.vibrate)navigator.vibrate([200,100,200])}
+  last5=v;
 }
 function tick(){
   if(!S||!S.w_end)return;const now=Date.now()/1000+offset,left=Math.max(0,S.w_end-now);
   $('clock').firstChild.nodeValue=Math.floor(left/60)+':'+String(Math.floor(left%60)).padStart(2,'0');
   $('clock').style.color=(left<=S.eval_max&&left>=S.eval_min)?COL.LIVE:(left<=60?COL.WARN:'');
-  $('win').textContent=S.window||'';$('dot').className='dot'+(Date.now()-lastOk<5000?' ok':'');
+  $('win').textContent=S.window||'';
+  if(S.m5&&S.m5.end){const l5=Math.max(0,S.m5.end-now);$('m5clock').textContent=Math.floor(l5/60)+':'+String(Math.floor(l5%60)).padStart(2,'0')}$('dot').className='dot'+(Date.now()-lastOk<5000?' ok':'');
 }
 function draw(){
   const c=$('chart'),dpr=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;c.width=w*dpr;c.height=h*dpr;

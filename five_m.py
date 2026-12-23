@@ -1,0 +1,153 @@
+# =============================================================================
+#  five_m.py  -  connects 15M Poly AI to the 5M Poly AI engine on the same PC
+# -----------------------------------------------------------------------------
+#  The 5M engine keeps running as its own program (its own folder, logs and
+#  updates). This reads its live state from http://localhost:8791/api/state,
+#  starts the engine hidden if it isn't running, and reports new 5M calls.
+# =============================================================================
+import os
+import subprocess
+import threading
+import time
+
+import requests
+
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+EXE_NAME = "5M Poly AI.exe"
+
+
+def default_dir(data_dir: str) -> str:
+    """5M Poly AI's folder: a sibling of this app's folder (Documents\\Trading\\5M Poly AI)."""
+    parent = os.path.dirname(os.path.abspath(data_dir))
+    for name in ("5M Poly AI", "5M-Poly-AI", "Polymarket 5M AI"):
+        p = os.path.join(parent, name)
+        if os.path.isdir(p):
+            return p
+    return os.path.join(parent, "5M Poly AI")
+
+
+class FiveM:
+    def __init__(self, folder: str, on_call=None, on_result=None):
+        self.folder = folder
+        self.on_call, self.on_result = on_call, on_result
+        self.state: dict = {}
+        self.ok = False
+        self.err = ""
+        self.last_ok = 0.0
+        self.started_proc = None          # engine we launched (so we can stop it on quit)
+        self.start_msg = ""
+        self._seen: dict = {}             # call id -> status already reported
+        self._primed = False
+        self._stop = threading.Event()
+        self._sess = requests.Session()
+        self.thread = None
+
+    # ---- where the engine lives ----
+    def port(self) -> int:
+        try:
+            with open(os.path.join(self.folder, "app_port_5m.txt")) as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            return 8791
+
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.port()}"
+
+    def exe(self) -> str:
+        return os.path.join(self.folder, EXE_NAME)
+
+    def installed(self) -> bool:
+        return os.path.exists(self.exe()) or os.path.exists(os.path.join(self.folder, "btc5_call_bot.py"))
+
+    # ---- polling ----
+    def start(self):
+        if self.thread is None:
+            self.thread = threading.Thread(target=self._loop, name="5m-poll", daemon=True)
+            self.thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                r = self._sess.get(self.base() + "/api/state", timeout=2.5)
+                r.raise_for_status()
+                st = r.json()
+                self.state, self.ok, self.err, self.last_ok = st, True, "", time.time()
+                self._check_calls(st)
+            except Exception as e:  # noqa: BLE001
+                self.ok = False
+                self.err = type(e).__name__
+            self._stop.wait(1.0)
+
+    def _check_calls(self, st: dict):
+        calls = st.get("calls") or []
+        if not self._primed:                       # don't alert for calls made before we connected
+            self._seen = {c.get("id"): c.get("status") for c in calls}
+            self._primed = True
+            return
+        for c in reversed(calls):
+            cid, status = c.get("id"), c.get("status")
+            if cid not in self._seen:
+                self._seen[cid] = status
+                if self.on_call:
+                    self.on_call(c)
+            elif status != self._seen[cid]:
+                self._seen[cid] = status
+                if status in ("WIN", "LOSS") and self.on_result:
+                    self.on_result(c)
+
+    # ---- control ----
+    def launch(self) -> str:
+        """Start the 5M engine hidden (no window). Returns a short status message."""
+        if self.ok:
+            return "5M engine already running"
+        if not os.path.isdir(self.folder):
+            return f"5M Poly AI folder not found: {self.folder}"
+        exe = self.exe()
+        try:
+            log = open(os.path.join(self.folder, "bot_output_5m.log"), "a", buffering=1, encoding="utf-8")
+            log.write("\n===== started by 15M Poly AI %s =====\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            if os.path.exists(exe):
+                cmd = [exe, "--engine", "--app"]
+            elif os.path.exists(os.path.join(self.folder, "btc5_call_bot.py")):
+                import shutil
+                py = shutil.which("pythonw") or shutil.which("python") or "python"
+                cmd = [py, os.path.join(self.folder, "btc5_call_bot.py"), "--app", "--no-browser"]
+            else:
+                return f"{EXE_NAME} not found in {self.folder}"
+            env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            self.started_proc = subprocess.Popen(cmd, cwd=self.folder, stdout=log, stderr=log,
+                                                 stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, env=env)
+            return "Starting the 5M engine…"
+        except OSError as e:
+            return f"Couldn't start 5M: {e}"
+
+    def post(self, path: str, body: dict = None) -> str:
+        try:
+            r = self._sess.post(self.base() + path, json=body or {}, timeout=15)
+            d = r.json()
+            return d.get("msg") or d.get("state") or "OK"
+        except Exception as e:  # noqa: BLE001
+            return f"5M didn't answer ({type(e).__name__})"
+
+    def quit_engine_if_ours(self):
+        """On exit: stop the 5M engine only if this app started it."""
+        if self.started_proc is None:
+            return
+        try:
+            self._sess.get(self.base() + "/api/quit", timeout=2)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.started_proc.wait(timeout=4)
+        except Exception:  # noqa: BLE001
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(self.started_proc.pid), "/T", "/F"],
+                                   creationflags=NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    self.started_proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass

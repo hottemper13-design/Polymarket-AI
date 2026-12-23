@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.7.3"                    # stamped from the git tag by the release build
+APP_VERSION = "2.8.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -33,7 +33,7 @@ def _self_test():
     try:
         import importlib
         os.environ["BTC_CALLER_DATA_DIR"] = tempfile.mkdtemp(prefix="btc15m_selftest_")
-        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server",
+        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m",
                     "websockets", "httpx", "nacl.signing", "polymarket_us", "btc_engine", "updater"):
             importlib.import_module(mod)
         eng_mod = sys.modules["btc_engine"]
@@ -71,6 +71,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,  # n
 import btc_engine as eng                                        # noqa: E402
 import updater as upd                                           # noqa: E402
 import phone_server as phone                                    # noqa: E402
+import five_m                                                   # noqa: E402
 
 DATA_DIR = Path(eng.SCRIPT_DIR)
 ERROR_LOG = DATA_DIR / "app_errors.log"
@@ -133,6 +134,7 @@ APP_DEFAULTS = {
     "PAPER_BANKROLL": 100.0, "PAPER_STAKE": 10.0, "PAPER_TAKE": "all calls",
     "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
     "PHONE_ENABLED": True, "PHONE_PORT": 8792, "PHONE_TOKEN": "",
+    "FIVE_M_ENABLED": True, "FIVE_M_DIR": "", "FIVE_M_AUTOSTART": True, "ALERT_5M": True,
 }
 
 
@@ -584,6 +586,337 @@ class Sparkline(QWidget):
         p.drawPath(path)
 
 
+class FiveMSide(QFrame):
+    """5M UP/DOWN card: ask, edge from the 5M model, persistence bar (seconds the edge has held)."""
+    def __init__(self, side):
+        super().__init__()
+        col = UP if side == "UP" else DOWN
+        self.side = side
+        self.setObjectName("side")
+        self.setStyleSheet(f"QFrame#side {{ background:{PANEL2}; border:1px solid {LINE}; "
+                           f"border-top:3px solid {col}; border-radius:10px; }}")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(12, 10, 12, 10)
+        v.setSpacing(4)
+        top = QHBoxLayout()
+        top.addWidget(lbl(side, css="font-size:15px;font-weight:700;"))
+        top.addStretch()
+        self.ask = lbl("ask --", css=f"color:{DIM};")
+        top.addWidget(self.ask)
+        v.addLayout(top)
+        self.edge = lbl("--", css="font-size:22px;font-weight:700;")
+        v.addWidget(self.edge)
+        self.info = lbl("", css=f"color:{DIM};font-size:9.5pt;")
+        v.addWidget(self.info)
+        self.persist = QFrame()
+        self.persist.setFixedHeight(5)
+        v.addWidget(self.persist)
+
+    def set(self, s, need_persist):
+        if not s:
+            self.ask.setText("ask --")
+            self.edge.setText("--")
+            self.edge.setStyleSheet("font-size:22px;font-weight:700;")
+            self.info.setText("")
+            self.persist.setStyleSheet("background:#2d3540;border-radius:2px;")
+            return
+        a, e = s.get("ask"), s.get("edge")
+        self.ask.setText(f"ask {fmt(a, '{:.2f}', '--')}")
+        if e is None:
+            self.edge.setText("--")
+            self.edge.setStyleSheet("font-size:22px;font-weight:700;")
+        else:
+            self.edge.setText(f"{'+' if e >= 0 else ''}{e * 100:.1f}pp")
+            self.edge.setStyleSheet(f"font-size:22px;font-weight:700;color:{UP if e > 0 else DOWN};")
+        self.info.setText(f"model {fmt(s.get('p'), '{:.0%}', '--')} · bid {fmt(s.get('bid'), '{:.2f}', '--')} · "
+                          f"fee {fmt(s.get('fee'), '{:.3f}', '--')}")
+        frac = min(1.0, (s.get("persist") or 0) / max(1.0, float(need_persist or 4)))
+        self.persist.setStyleSheet(
+            f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {LIVE},stop:{frac:.3f} {LIVE},"
+            f"stop:{min(1, frac + 0.001):.3f} #2d3540,stop:1 #2d3540);border-radius:2px;")
+
+
+class FiveMPanel(QWidget):
+    """Live view of the 5M Poly AI engine (it keeps running as its own program)."""
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.events_seen = 0.0
+        self.calls_sig = None
+        root = QHBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(14)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        left.setSpacing(14)
+        right.setSpacing(14)
+        root.addLayout(left, 135)
+        root.addLayout(right, 100)
+
+        # status strip
+        bar = Card()
+        bh = QHBoxLayout()
+        self.status = lbl("Connecting to 5M Poly AI…", css=f"color:{DIM};")
+        bh.addWidget(self.status, 1)
+        self.b_start = QPushButton("Start 5M")
+        self.b_start.clicked.connect(self.start_engine)
+        self.b_update = QPushButton("Update 5M")
+        self.b_update.clicked.connect(self.update_engine)
+        self.b_restart = QPushButton("Restart 5M")
+        self.b_restart.clicked.connect(lambda: self.toast(self.win.five.post("/api/restart")))
+        self.b_open = QPushButton("Full 5M dashboard")
+        self.b_open.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.win.five.base())))
+        for b in (self.b_start, self.b_update, self.b_restart, self.b_open):
+            bh.addWidget(b)
+        bar.lay.addLayout(bh)
+        left.addWidget(bar)
+
+        # hero
+        hero = Card()
+        top = QHBoxLayout()
+        top.setSpacing(18)
+        cl = QVBoxLayout()
+        cl.setSpacing(2)
+        self.clock = lbl("--:--", css="font-size:46px;font-weight:700;")
+        self.win_lbl = lbl("5-minute window", css=f"color:{DIM};font-size:9pt;")
+        cl.addWidget(self.clock)
+        cl.addWidget(self.win_lbl)
+        top.addLayout(cl)
+        vr = QVBoxLayout()
+        vr.setSpacing(3)
+        self.verdict = lbl("--", css=f"font-size:26px;font-weight:800;color:{DIM};")
+        self.reason = lbl("", css=f"color:{DIM};", wrap=True)
+        self.plan = lbl("", wrap=True, css="font-size:9.5pt;")
+        vr.addWidget(self.verdict)
+        vr.addWidget(self.reason)
+        vr.addWidget(self.plan)
+        top.addLayout(vr, 1)
+        hero.lay.addLayout(top)
+        self.pbar = ProbBar()
+        hero.lay.addWidget(self.pbar)
+        bl = QHBoxLayout()
+        bl.addWidget(lbl("DOWN", css=f"color:{DIM};font-size:9pt;"))
+        bl.addStretch()
+        self.pup = lbl("P(Up) --", css=f"color:{DIM};font-size:9pt;")
+        bl.addWidget(self.pup)
+        bl.addStretch()
+        bl.addWidget(lbl("UP", css=f"color:{DIM};font-size:9pt;"))
+        hero.lay.addLayout(bl)
+        kv = QHBoxLayout()
+        kv.setSpacing(10)
+        self.t_spot, self.t_ptb = StatBox("BTC (settlement terms)"), StatBox("Price to beat")
+        self.t_dist, self.t_atr = StatBox("Distance"), StatBox("ATR 1-min · crosses")
+        for b in (self.t_spot, self.t_ptb, self.t_dist, self.t_atr):
+            kv.addWidget(b)
+        hero.lay.addLayout(kv)
+        left.addWidget(hero)
+
+        # sides
+        bc = Card("Polymarket book & edge (5-minute)")
+        sides = QHBoxLayout()
+        sides.setSpacing(12)
+        self.s_up, self.s_down = FiveMSide("UP"), FiveMSide("DOWN")
+        sides.addWidget(self.s_up)
+        sides.addWidget(self.s_down)
+        bc.lay.addLayout(sides)
+        self.rules = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
+        bc.lay.addWidget(self.rules)
+        left.addWidget(bc)
+
+        # calls
+        cc = Card("5M calls")
+        self.tbl = QTableWidget(0, 7)
+        self.tbl.setHorizontalHeaderLabels(["TIME", "CALL", "ENTRY", "MODEL", "EDGE", "LEFT", "RESULT"])
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.tbl.verticalHeader().hide()
+        self.tbl.setShowGrid(False)
+        self.tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.tbl.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.tbl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        cc.lay.addWidget(self.tbl)
+        left.addWidget(cc, 1)
+
+        # session
+        sc = Card("5M session")
+        st = QHBoxLayout()
+        st.setSpacing(18)
+        self.stat = {}
+        for k in ("Day PnL", "W / L", "Session PnL", "Win rate"):
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            col.addWidget(lbl(k, css=f"color:{DIM};font-size:8.5pt;"))
+            v = lbl("--", css="font-size:18px;font-weight:700;")
+            col.addWidget(v)
+            st.addLayout(col)
+            self.stat[k] = v
+        st.addStretch()
+        sc.lay.addLayout(st)
+        self.guards = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
+        sc.lay.addWidget(self.guards)
+        right.addWidget(sc)
+
+        # feeds
+        fc = Card("5M price feeds")
+        fr = QHBoxLayout()
+        fr.setSpacing(8)
+        self.chips = []
+        for _ in range(4):
+            c = Chip()
+            c.set("--", False)
+            fr.addWidget(c)
+            self.chips.append(c)
+        fr.addStretch()
+        fc.lay.addLayout(fr)
+        self.basis = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
+        fc.lay.addWidget(self.basis)
+        right.addWidget(fc)
+
+        # activity
+        ac = Card("5M activity")
+        self.log = QPlainTextEdit()
+        self.log.setObjectName("log")
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(600)
+        ac.lay.addWidget(self.log)
+        right.addWidget(ac, 1)
+
+    def toast(self, msg):
+        self.log.appendHtml(f"<span style='color:{LIVE}'>» {msg}</span>")
+
+    def start_engine(self):
+        self.toast(self.win.five.launch())
+
+    def update_engine(self):
+        st = self.win.five.state or {}
+        if not (st.get("update") or {}).get("ready"):
+            self.toast(self.win.five.post("/api/check"))
+            return
+        if st.get("open_trade"):
+            self.toast("A 5M trade is open - update after it closes.")
+            return
+        self.toast(self.win.five.post("/api/update"))
+
+    # ---- refresh (called by the main window every 0.5s) ----
+    def refresh(self):
+        f = self.win.five
+        s = f.state or {}
+        live = s.get("live") or {}
+        if not f.ok:
+            age = time.time() - f.last_ok if f.last_ok else None
+            if not f.installed():
+                msg = f"5M Poly AI not found in {f.folder}. Set its folder in Settings → 5M."
+            elif age is None:
+                msg = "5M engine not running. It starts automatically, or press Start 5M."
+            else:
+                msg = f"Lost contact with the 5M engine {int(age)}s ago - it may be restarting."
+            self.status.setText(f"<span style='color:{WARN}'>&#9679;</span> {msg}")
+            self.b_start.setVisible(True)
+            if not s:
+                return
+        else:
+            mode = s.get("mode", "")
+            upd = s.get("update") or {}
+            ready = upd.get("ready")
+            self.status.setText(
+                f"<span style='color:{UP}'>&#9679;</span> 5M Poly AI {s.get('version', '')} running · "
+                f"{'<b style=\"color:' + DOWN + '\">LIVE TRADING</b>' if mode == 'LIVE_TRADE' else 'call only'} · "
+                f"{'update ' + str(ready) + ' ready' if ready else (upd.get('state') or '')}")
+            self.b_start.setVisible(False)
+            self.b_update.setText(f"Update 5M to {ready}" if ready else "Check 5M update")
+        w = live.get("window") or {}
+        off = s.get("clock_offset") or 0.0
+        left = max(0.0, (w.get("end") or 0) - (time.time() + off)) if w.get("end") else None
+        if left is not None:
+            self.clock.setText(f"{int(left)//60}:{int(left)%60:02d}")
+            tmax = (s.get("settings") or {}).get("TAU_MAX", 150)
+            tmin = (s.get("settings") or {}).get("TAU_MIN", 20)
+            self.clock.setStyleSheet("font-size:46px;font-weight:700;" +
+                                     (f"color:{LIVE};" if tmin <= left <= tmax else ""))
+            tt = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
+            self.win_lbl.setText(f"window {tt(w['start'])} – {tt(w['end'])}" if w.get("start") else "")
+        v = live.get("verdict") or "--"
+        vcol = (UP if "UP" in v else DOWN) if v.startswith("CALLED") else \
+               (LIVE if v.startswith("WATCHING") else (WARN if v in ("NO TRADE", "WAITING FOR DATA") else DIM))
+        self.verdict.setText(v)
+        self.verdict.setStyleSheet(f"font-size:26px;font-weight:800;color:{vcol};")
+        self.reason.setText(live.get("reason") or "")
+        calls = s.get("calls") or []
+        cur = calls[0] if calls and calls[0].get("slug") == w.get("slug") else None
+        self.plan.setText(f"<span style='color:{LIVE}'>{cur.get('plan')}</span>" if cur and cur.get("plan") else "")
+        m = live.get("model") or {}
+        pu = m.get("p_up")
+        self.pbar.set(pu)
+        self.pup.setText(f"P(Up) {pu:.0%}" if pu is not None else "P(Up) --")
+        spot, ptb = live.get("spot"), w.get("ptb")
+        self.t_spot.set(fmt(spot, "{:,.2f}", "--"))
+        self.t_ptb.set(fmt(ptb, "{:,.2f}", "--") + ("" if w.get("ptb_source") in ("official", "") or not ptb else " est."),
+                       WARN if ptb and w.get("ptb_source") not in ("official", "") else None)
+        d = (spot - ptb) if spot and ptb else None
+        self.t_dist.set(fmt(d, "{:+,.2f}", "--"), (UP if d >= 0 else DOWN) if d is not None else None)
+        self.t_atr.set(f"${live.get('atr', 0):,.0f} · {w.get('crosses', 0)}")
+        sides = live.get("sides") or {}
+        need = (s.get("settings") or {}).get("PERSIST_SECONDS", 4)
+        self.s_up.set(sides.get("UP"), need)
+        self.s_down.set(sides.get("DOWN"), need)
+        cfg = s.get("settings") or {}
+        self.rules.setText(f"Calls need edge ≥ {cfg.get('MIN_EDGE', 0) * 100:.0f}pp held {need}s, price "
+                           f"${cfg.get('PRICE_MIN', 0):.2f}–${cfg.get('PRICE_MAX', 0):.2f}, between "
+                           f"{cfg.get('TAU_MAX', 0)}s and {cfg.get('TAU_MIN', 0)}s left")
+        sess = s.get("session") or {}
+        wv, lv = sess.get("wins", 0), sess.get("losses", 0)
+        money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):.2f}"
+        dp, sp = s.get("day_pnl") or 0.0, sess.get("pnl") or 0.0
+        self.stat["Day PnL"].setText(money(dp))
+        self.stat["Day PnL"].setStyleSheet(f"font-size:18px;font-weight:700;color:{UP if dp >= 0 else DOWN};")
+        self.stat["W / L"].setText(f"{wv} / {lv}")
+        self.stat["Session PnL"].setText(money(sp))
+        self.stat["Session PnL"].setStyleSheet(f"font-size:18px;font-weight:700;color:{UP if sp >= 0 else DOWN};")
+        self.stat["Win rate"].setText(f"{wv / (wv + lv):.1%}" if wv + lv else "--")
+        pm = s.get("pm") or {}
+        self.guards.setText(f"${cfg.get('MAX_RISK_PER_TRADE', 0):.2f}/trade · daily stop "
+                            f"${abs(cfg.get('DAILY_LOSS_LIMIT', 0)):.0f} · losses in a row {s.get('consec_losses', 0)}"
+                            + (" · <b style='color:#f0565b'>daily stop hit</b>" if s.get("breaker") else "")
+                            + (f" · Polymarket limits today {pm.get('blocks_today')}" if pm.get("blocks_today") else ""))
+        for chip, fd in zip(self.chips, live.get("feeds") or []):
+            chip.set(f"{fd.get('name', '').capitalize()} {fmt(fd.get('mid'), '{:,.2f}', '--')}", fd.get("healthy"))
+        self.basis.setText(f"Basis {live.get('basis_src', '')} {fmt(live.get('basis'), '{:+.2f}', '')} · "
+                           f"feeds {live.get('feed_status', '')}")
+        self.fill_calls(calls)
+        self.fill_log(s.get("events") or [])
+
+    def fill_calls(self, calls):
+        sig = tuple((c.get("id"), c.get("status")) for c in calls[:20])
+        if sig == self.calls_sig:
+            return
+        self.calls_sig = sig
+        self.tbl.setRowCount(len(calls[:20]))
+        for i, c in enumerate(calls[:20]):
+            res = c.get("status") or ""
+            pnl = c.get("pnl")
+            vals = [datetime.fromtimestamp(c.get("t", 0)).strftime("%I:%M %p").lstrip("0"), c.get("side", ""),
+                    fmt(c.get("entry"), "{:.2f}", "--"), fmt(c.get("p"), "{:.0%}", "--"),
+                    fmt(c.get("edge"), "{:+.3f}", "--"), f"T-{c.get('tau', '')}s",
+                    res + (f" {pnl:+.2f}" if isinstance(pnl, (int, float)) else "")]
+            for j, val in enumerate(vals):
+                it = QTableWidgetItem(str(val))
+                if j == 1:
+                    it.setForeground(QBrush(QColor(UP if c.get("side") == "UP" else DOWN)))
+                if j == 6:
+                    it.setForeground(QBrush(QColor(UP if res == "WIN" else (DOWN if res == "LOSS" else DIM))))
+                self.tbl.setItem(i, j, it)
+
+    def fill_log(self, events):
+        import html as _html
+        cmap = {"call": LIVE, "win": UP, "loss": DOWN, "warn": WARN, "error": DOWN, "live": ACCENT}
+        for e in events:
+            t = e.get("t") or 0
+            if t <= self.events_seen:
+                continue
+            self.events_seen = t
+            col = cmap.get(e.get("kind"), TEXT)
+            self.log.appendHtml(f"<span style='color:#566170'>{datetime.fromtimestamp(t).strftime('%H:%M:%S')}</span> "
+                                f"<span style='color:{col}'>{_html.escape(e.get('text', ''))}</span>")
+
+
 # =============================================================================
 #  SETTINGS
 # =============================================================================
@@ -633,6 +966,12 @@ SPEC = {
     "Phone": [
         ("PHONE_ENABLED", "Phone dashboard (view-only page served from this PC)", "bool", None),
         ("PHONE_PORT", "Port", "int", (1024, 65535)),
+    ],
+    "5M": [
+        ("FIVE_M_ENABLED", "Show 5M Poly AI in this app", "bool", None),
+        ("FIVE_M_AUTOSTART", "Start the 5M engine automatically if it isn't running", "bool", None),
+        ("ALERT_5M", "Alert on 5M calls (sound, Windows, phone)", "bool", None),
+        ("FIVE_M_DIR", "5M Poly AI folder (blank = Documents\\Trading\\5M Poly AI)", "str", None),
     ],
     "App": [
         ("CHECK_UPDATES", "Check GitHub for updates", "bool", None),
@@ -925,7 +1264,7 @@ class MainWindow(QMainWindow):
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(16, 10, 16, 10)
         hl.setSpacing(12)
-        hl.addWidget(lbl(f"<span style='color:{ACCENT}'>15M</span> Poly AI",
+        hl.addWidget(lbl(f"<span style='color:{ACCENT}'>15M + 5M</span> Poly AI",
                          css="font-size:17px;font-weight:700;letter-spacing:.3px;"))
         hl.addWidget(lbl(f"v{APP_VERSION}", css=f"color:{DIM};font-size:9pt;"))
         self.mode_lbl = lbl("CALL ONLY")
@@ -943,7 +1282,27 @@ class MainWindow(QMainWindow):
             hl.addWidget(b)
         outer.addWidget(hdr)
 
-        main = QHBoxLayout()
+        # ---- tabs: 15-minute (this app's engine) and 5-minute (5M Poly AI)
+        from PySide6.QtWidgets import QStackedWidget
+        tabbar = QFrame()
+        tabbar.setStyleSheet(f"background:{BG};")
+        tb = QHBoxLayout(tabbar)
+        tb.setContentsMargins(16, 10, 16, 0)
+        tb.setSpacing(8)
+        self.tab_btns = []
+        for i, name in enumerate(("15-MINUTE", "5-MINUTE")):
+            b = QPushButton(name)
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=i: self.show_tab(k))
+            tb.addWidget(b)
+            self.tab_btns.append(b)
+        tb.addStretch()
+        outer.addWidget(tabbar)
+        self.stack = QStackedWidget()
+        outer.addWidget(self.stack, 1)
+        page15 = QWidget()
+        self.stack.addWidget(page15)
+        main = QHBoxLayout(page15)
         main.setContentsMargins(16, 14, 16, 14)
         main.setSpacing(14)
         left = QVBoxLayout()
@@ -952,7 +1311,6 @@ class MainWindow(QMainWindow):
         right.setSpacing(14)
         main.addLayout(left, 135)
         main.addLayout(right, 100)
-        outer.addLayout(main, 1)
 
         # ---- hero
         hero = Card()
@@ -1119,6 +1477,16 @@ class MainWindow(QMainWindow):
         ac.lay.addWidget(self.events)
         right.addWidget(ac, 1)
 
+        # ---- 5M Poly AI tab
+        self.five = five_m.FiveM(self.settings.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR)),
+                                 on_call=self.on_5m_call, on_result=self.on_5m_result)
+        self.five_panel = FiveMPanel(self)
+        self.stack.addWidget(self.five_panel)
+        self.five_autostarted = 0.0
+        if self.settings.get("FIVE_M_ENABLED", True):
+            self.five.start()
+        self.show_tab(0)
+
         # ---- tray
         self.tray = None
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -1180,6 +1548,19 @@ class MainWindow(QMainWindow):
     def refresh(self):
         now = time.time()
         self.refresh_events()
+        try:
+            self.five_tick()
+            if self.stack.currentIndex() == 1:
+                self.five_panel.refresh()
+            fv = ((self.five.state or {}).get("live") or {}).get("verdict", "") if self.five.ok else "offline"
+            f5c = (UP if "UP" in fv else DOWN) if fv.startswith("CALLED") else (LIVE if fv.startswith("WATCH") else DIM)
+            s0 = eng.SNAPSHOT or {}
+            v15 = (f"{'STRONG' if s0.get('call_kind') == 'STRONG' else 'HIGH-PROB'} {s0['call_dir']}"
+                   if s0.get("call_dir") else ("HEADS-UP" if s0.get("headsup") else ""))
+            c15 = (UP if s0.get("call_dir") == "UP" else DOWN) if s0.get("call_dir") else (LIVE if v15 else ACCENT)
+            self.style_tabs(v15, c15, fv, f5c)
+        except Exception as exc:  # noqa: BLE001
+            log_error(f"5M tab: {exc}")
         s = eng.SNAPSHOT
         live = bool(s.get("live")) if s else False
         if live:
@@ -1370,6 +1751,48 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             self.phone_link_cache = ""
 
+    def show_tab(self, k):
+        if k == 1 and not self.settings.get("FIVE_M_ENABLED", True):
+            k = 0
+        self.stack.setCurrentIndex(k)
+        for i, b in enumerate(self.tab_btns):
+            b.setChecked(i == k)
+
+    def style_tabs(self, v15, c15, v5, c5):
+        for i, (b, name, v, col) in enumerate(((self.tab_btns[0], "15-MINUTE", v15, c15),
+                                               (self.tab_btns[1], "5-MINUTE", v5, c5))):
+            on = self.stack.currentIndex() == i
+            b.setText(f"{name}   ·   {v}" if v else name)
+            b.setStyleSheet(f"QPushButton {{ background:{PANEL if on else BG}; color:{TEXT if on else DIM};"
+                            f"border:1px solid {LINE if on else BG}; border-bottom:2px solid {col if on else BG};"
+                            f"border-radius:8px; padding:7px 14px; font-weight:600; }}"
+                            f"QPushButton:hover {{ color:{TEXT}; }}")
+        self.tab_btns[1].setVisible(bool(self.settings.get("FIVE_M_ENABLED", True)))
+
+    def on_5m_call(self, c):          # runs on the 5M polling thread
+        side, entry = c.get("side", "?"), c.get("entry")
+        title = f"5M CALL {side} @ ${entry:.2f}" if isinstance(entry, (int, float)) else f"5M CALL {side}"
+        body = (f"model {c.get('p', 0):.0%} · edge {c.get('edge', 0) * 100:+.1f}pp · T-{c.get('tau', '?')}s"
+                f"\nTP ${c.get('tp', 0):.2f} / stop ${c.get('sl', 0):.2f}")
+        eng.log(f"5M: {title} | {body.splitlines()[0]}")
+        eng.notify("call5m", title, body)
+
+    def on_5m_result(self, c):
+        pnl = c.get("pnl")
+        eng.notify("result5m", f"5M {c.get('status')}: {c.get('side')} call",
+                   f"P&L {pnl:+.2f}" if isinstance(pnl, (int, float)) else "")
+
+    def five_tick(self):
+        """Auto-start the 5M engine if it isn't running (and again if it stays down)."""
+        st = self.settings
+        if not st.get("FIVE_M_ENABLED", True) or not st.get("FIVE_M_AUTOSTART", True) or self.five.ok:
+            return
+        down_for = time.time() - (self.five.last_ok or self.started_at)
+        if down_for > (8 if not self.five.last_ok else 90) and time.time() - self.five_autostarted > 120 \
+                and self.five.installed():
+            self.five_autostarted = time.time()
+            eng.log(f"5M: {self.five.launch()}")
+
     def start_phone(self):
         if self.phone:
             self.phone.stop()
@@ -1433,9 +1856,28 @@ class MainWindow(QMainWindow):
                       "wins": pr.get("wins"), "losses": pr.get("losses"), "open": pr.get("open"),
                       "cfg": f"${float(st.get('PAPER_STAKE') or 0):,.0f} per call · max price "
                              f"${eng.MAX_ENTRY_PRICE:.2f} · {st.get('PAPER_TAKE')}"},
-            "calls": calls, "events": evs,
+            "calls": calls, "events": evs, "m5": self.five_summary(),
             "series": [p for i, p in enumerate(series) if i % 3 == 0 or i == len(series) - 1],
         }
+
+    def five_summary(self):
+        f = self.five
+        if not self.settings.get("FIVE_M_ENABLED", True):
+            return None
+        s = f.state or {}
+        live = s.get("live") or {}
+        w = live.get("window") or {}
+        sides = live.get("sides") or {}
+        sess = s.get("session") or {}
+        return {"ok": f.ok, "verdict": live.get("verdict") if f.ok else "OFFLINE", "reason": live.get("reason", ""),
+                "end": (w.get("end") or 0) - (s.get("clock_offset") or 0), "p_up": (live.get("model") or {}).get("p_up"),
+                "spot": live.get("spot"), "ptb": w.get("ptb"),
+                "up": {k: (sides.get("UP") or {}).get(k) for k in ("ask", "edge")},
+                "down": {k: (sides.get("DOWN") or {}).get(k) for k in ("ask", "edge")},
+                "wins": sess.get("wins"), "losses": sess.get("losses"), "day_pnl": s.get("day_pnl"),
+                "calls": [{"time": datetime.fromtimestamp(c.get("t", 0)).strftime("%I:%M %p").lstrip("0"),
+                           "dir": c.get("side"), "ask": c.get("entry"), "result": c.get("status"), "pnl": c.get("pnl")}
+                          for c in (s.get("calls") or [])[:6]]}
 
     def reset_paper(self):
         if QMessageBox.question(self, APP_NAME, "Reset paper trading to the starting balance and count "
@@ -1518,24 +1960,22 @@ class MainWindow(QMainWindow):
     # ---------- alerts ----------
     @Slot(str, str, str)
     def on_alert(self, kind, title, body):
-        st = self.settings
-        want = {"headsup": st.get("ALERT_HEADSUP"),
-                "call_strong": st.get("ALERT_STRONG"), "call_pricedin": st.get("ALERT_PRICED_IN"),
-                "exit": st.get("ALERT_EXIT"), "result": st.get("ALERT_RESULTS")}.get(kind, False)
-        if not want:
+        if not self.wants(kind):
             return
-        if st.get("SOUND"):
+        if self.settings.get("SOUND"):
             play_sound()
         if self.tray:                     # Windows notification, even with the window open
             self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 10000)
-        if kind in ("headsup", "call_strong", "call_pricedin") and self.isMinimized():
+        if kind in ("headsup", "call_strong", "call_pricedin", "call5m") and self.isMinimized():
             self.show_normal()
 
     def wants(self, kind):
         st = self.settings
         return bool({"headsup": st.get("ALERT_HEADSUP"),
                      "call_strong": st.get("ALERT_STRONG"), "call_pricedin": st.get("ALERT_PRICED_IN"),
-                     "exit": st.get("ALERT_EXIT"), "result": st.get("ALERT_RESULTS")}.get(kind, False))
+                     "exit": st.get("ALERT_EXIT"), "result": st.get("ALERT_RESULTS"),
+                     "call5m": st.get("ALERT_5M", True),
+                     "result5m": st.get("ALERT_RESULTS") and st.get("ALERT_5M", True)}.get(kind, False))
 
     def push_now(self, kind, title, body):
         """Runs on the engine thread the moment a call is made: no waiting for the window."""
@@ -1543,8 +1983,9 @@ class MainWindow(QMainWindow):
         if not (self.wants(kind) and st.get("NTFY_ENABLED") and st.get("NTFY_TOPIC")):
             return
         tags = {"headsup": "hourglass_flowing_sand", "call_strong": "rotating_light", "call_pricedin": "eyes",
-                "exit": "warning", "result": "checkered_flag"}.get(kind, "bell")
-        prio = "urgent" if kind in ("call_strong", "exit") else ("high" if kind in ("headsup", "call_pricedin") else "default")
+                "exit": "warning", "result": "checkered_flag", "call5m": "zap",
+                "result5m": "checkered_flag"}.get(kind, "bell")
+        prio = "urgent" if kind in ("call_strong", "exit", "call5m") else ("high" if kind in ("headsup", "call_pricedin") else "default")
         link = self.phone_link_cache
         stamp = datetime.now().strftime("%I:%M:%S %p").lstrip("0")
         send_push(st["NTFY_SERVER"], st["NTFY_TOPIC"], f"15M: {title}", f"{body}\nSent {stamp}",
@@ -1561,6 +2002,13 @@ class MainWindow(QMainWindow):
                 old = (self.phone.port if self.phone else None)
                 write_settings(fresh)
                 self.events.appendPlainText("Settings saved and applied.")
+                newdir = fresh.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR))
+                if newdir != self.five.folder:
+                    self.five.folder = newdir
+                if fresh.get("FIVE_M_ENABLED", True):
+                    self.five.start()
+                else:
+                    self.show_tab(0)
                 if bool(fresh.get("PHONE_ENABLED")) != bool(self.phone) or \
                         (self.phone and int(fresh.get("PHONE_PORT") or 8792) != old):
                     self.start_phone()
@@ -1697,6 +2145,11 @@ class MainWindow(QMainWindow):
 
     def quit_app(self):
         self.quitting = True
+        try:
+            self.five.quit_engine_if_ours()
+            self.five.stop()
+        except Exception:  # noqa: BLE001
+            pass
         if getattr(self, "phone", None):
             self.phone.stop()
         try:
