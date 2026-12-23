@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.9.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.9.1"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -155,6 +155,10 @@ def read_settings() -> dict:
         d["ALERT_PRICED_IN"] = True
         d["ALERT_HEADSUP"] = True
         d["SETTINGS_REV"] = 2
+        changed = True
+    if int(d.get("SETTINGS_REV") or 0) < 3:      # v2.9.1: back to Sunday's rules - no price cap
+        d["MAX_ENTRY_PRICE"] = 0.99
+        d["SETTINGS_REV"] = 3
         changed = True
     if not d.get("PHONE_TOKEN"):
         d["PHONE_TOKEN"] = secrets.token_urlsafe(9)

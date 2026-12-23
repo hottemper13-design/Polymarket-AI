@@ -123,7 +123,7 @@ HEADS_UP_STABLE_SEC = 15           # same direction for this long before alertin
 # Edge
 TAKER_FEE_COEF = 0.11              # Tier 1: fee = 0.11 * contracts * p * (1 - p)
 MIN_NET_EDGE = 0.04
-MAX_ENTRY_PRICE = 0.80             # never call (or paper trade) when the contract costs more than this
+MAX_ENTRY_PRICE = 0.99             # max contract price for a call; 0.99 = no cap (Sunday's rules)
 
 # Exit advisor
 EXIT_IF_P_BELOW = 0.60             # advise EXIT EARLY if live P_win falls below this ...
@@ -142,7 +142,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.7.3"
+BOT_VERSION = "2.9.1"
 
 
 def _data_dir() -> str:
