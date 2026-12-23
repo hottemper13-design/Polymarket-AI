@@ -5,6 +5,7 @@
 #  updates). This reads its live state from http://localhost:8791/api/state,
 #  starts the engine hidden if it isn't running, and reports new 5M calls.
 # =============================================================================
+import csv
 import os
 import subprocess
 import threading
@@ -58,6 +59,29 @@ class FiveM:
 
     def installed(self) -> bool:
         return os.path.exists(self.exe()) or os.path.exists(os.path.join(self.folder, "btc5_call_bot.py"))
+
+    # ---- the 5M call log (calls_5m.csv), for paper trading ----
+    _settle_cache = (None, [])
+
+    def settles(self) -> list:
+        """Settled 5M calls (SETTLE rows), re-read only when the file changes."""
+        path = os.path.join(self.folder, "calls_5m.csv")
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            return []
+        if self._settle_cache[0] == mt:
+            return self._settle_cache[1]
+        rows = []
+        try:
+            with open(path, newline="", encoding="utf-8", errors="replace") as f:
+                for r in csv.DictReader(f):
+                    if r.get("event") == "SETTLE" and r.get("pnl") not in (None, ""):
+                        rows.append(r)
+        except OSError:
+            return self._settle_cache[1]
+        self._settle_cache = (mt, rows)
+        return rows
 
     # ---- polling ----
     def start(self):

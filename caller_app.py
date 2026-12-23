@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.8.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.9.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -135,6 +135,7 @@ APP_DEFAULTS = {
     "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
     "PHONE_ENABLED": True, "PHONE_PORT": 8792, "PHONE_TOKEN": "",
     "FIVE_M_ENABLED": True, "FIVE_M_DIR": "", "FIVE_M_AUTOSTART": True, "ALERT_5M": True,
+    "PAPER5_BANKROLL": 100.0, "PAPER5_STAKE": 10.0, "PAPER5_START": "",
 }
 
 
@@ -323,6 +324,51 @@ def paper_results(rows, st, open_call=None, open_bid=None):
                 out["open"] = {"dir": open_call["dir"], "qty": qty, "ask": ask, "cost": qty * unit,
                                "mark": mark, "unreal": qty * mark - qty * unit,
                                "if_win": qty * 1.0 - qty * unit}
+    return out
+
+
+def paper5_results(settles, st, open_call=None, open_bid=None):
+    """5M paper trading: each settled 5M call scaled to the chosen amount. Uses the 5M bot's own
+    result per contract (its take-profit / stop / early exits), so it matches how 5M plays a call."""
+    bank = float(st.get("PAPER5_BANKROLL") or 100.0)
+    stake = float(st.get("PAPER5_STAKE") or 10.0)
+    since = str(st.get("PAPER5_START") or "")
+    bal, peak, max_dd, equity, trades = bank, bank, 0.0, [bank], []
+    for r in settles:
+        if since and str(r.get("ts_utc", "")) < since:
+            continue
+        entry = eng.to_float(r.get("entry_ask"))
+        pnl1 = eng.to_float(r.get("pnl"))
+        q0 = eng.to_float(r.get("qty")) or 1.0
+        if not entry or not 0 < entry < 1 or pnl1 is None or q0 <= 0:
+            continue
+        spend = min(stake, bal)
+        if spend < 1.0:
+            break
+        qty = int(spend / (entry + eng.taker_fee(entry)) * 100) / 100
+        if qty <= 0:
+            continue
+        pnl = pnl1 / q0 * qty
+        bal += pnl
+        peak = max(peak, bal)
+        max_dd = max(max_dd, peak - bal)
+        equity.append(bal)
+        trades.append({"t": r.get("ts_utc", ""), "dir": r.get("side", ""), "pnl": pnl, "won": str(r.get("win")) == "1"})
+    wins = [t["pnl"] for t in trades if t["won"]]
+    losses = [t["pnl"] for t in trades if not t["won"]]
+    out = {"start": bank, "balance": bal, "pnl": bal - bank, "roi": (bal - bank) / bank if bank else 0,
+           "n": len(trades), "wins": len(wins), "losses": len(losses),
+           "avg_win": sum(wins) / len(wins) if wins else None,
+           "avg_loss": sum(losses) / len(losses) if losses else None,
+           "max_dd": max_dd, "equity": equity, "trades": trades, "open": None}
+    if open_call and open_call.get("entry"):
+        entry = float(open_call["entry"])
+        unit = entry + eng.taker_fee(entry)
+        qty = int(min(stake, bal) / unit * 100) / 100
+        if qty > 0:
+            mark = open_bid if open_bid is not None else entry
+            out["open"] = {"dir": open_call.get("side"), "qty": qty, "ask": entry, "cost": qty * unit,
+                           "mark": mark, "unreal": qty * mark - qty * unit, "if_win": qty * 1.0 - qty * unit}
     return out
 
 
@@ -735,6 +781,35 @@ class FiveMPanel(QWidget):
         cc.lay.addWidget(self.tbl)
         left.addWidget(cc, 1)
 
+        # paper trading (5M)
+        pc = Card()
+        ph = QHBoxLayout()
+        ph.addWidget(lbl("5M PAPER TRADING", "cardTitle"))
+        ph.addStretch()
+        self.p_cfg = lbl("", css=f"color:{DIM};font-size:8.5pt;")
+        ph.addWidget(self.p_cfg)
+        rb = QPushButton("Reset")
+        rb.setToolTip("Start counting 5M paper trades from now")
+        rb.clicked.connect(self.reset_paper)
+        ph.addWidget(rb)
+        pc.lay.addLayout(ph)
+        r1, r2 = QHBoxLayout(), QHBoxLayout()
+        r1.setSpacing(10)
+        r2.setSpacing(10)
+        self.p_bal, self.p_pnl, self.p_roi = StatBox("Balance", 20), StatBox("Profit / loss", 20), StatBox("Return", 20)
+        self.p_n, self.p_avg, self.p_dd = StatBox("Trades  W / L", 14), StatBox("Avg win / loss", 14), StatBox("Max drawdown", 14)
+        for b in (self.p_bal, self.p_pnl, self.p_roi):
+            r1.addWidget(b)
+        for b in (self.p_n, self.p_avg, self.p_dd):
+            r2.addWidget(b)
+        pc.lay.addLayout(r1)
+        pc.lay.addLayout(r2)
+        self.p_spark = Sparkline()
+        pc.lay.addWidget(self.p_spark)
+        self.p_open = lbl("", css="font-size:9.5pt;", wrap=True)
+        pc.lay.addWidget(self.p_open)
+        right.addWidget(pc)
+
         # session
         sc = Card("5M session")
         st = QHBoxLayout()
@@ -778,6 +853,48 @@ class FiveMPanel(QWidget):
         self.log.setMaximumBlockCount(600)
         ac.lay.addWidget(self.log)
         right.addWidget(ac, 1)
+
+    def reset_paper(self):
+        if QMessageBox.question(self, APP_NAME, "Reset 5M paper trading to the starting balance and count only "
+                                "5M calls from now on?\n(The 5M call log is kept.)") != QMessageBox.StandardButton.Yes:
+            return
+        self.win.settings["PAPER5_START"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        write_settings(self.win.settings)
+
+    def refresh_paper(self, s, calls, window_slug, sides):
+        st = self.win.settings
+        open_call, bid = None, None
+        if calls and calls[0].get("slug") == window_slug and calls[0].get("status") == "called":
+            open_call = calls[0]
+            bid = (sides.get(open_call.get("side")) or {}).get("bid")
+        r = paper5_results(self.win.five.settles(), st, open_call, bid)
+        self.last = r
+        money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
+        self.p_bal.set(f"${r['balance']:,.2f}", None, 20)
+        self.p_pnl.set(money(r["pnl"]), UP if r["pnl"] >= 0 else DOWN, 20)
+        self.p_roi.set(f"{r['roi']:+.1%}", UP if r["roi"] >= 0 else DOWN, 20)
+        self.p_n.set(f"{r['n']}   {r['wins']} / {r['losses']}", None, 14)
+        aw, al = r["avg_win"], r["avg_loss"]
+        self.p_avg.set(f"{money(aw) if aw is not None else '--'} / {money(al) if al is not None else '--'}", None, 14)
+        self.p_dd.set(f"-${r['max_dd']:,.2f}" if r["max_dd"] else "$0.00", DOWN if r["max_dd"] else None, 14)
+        self.p_spark.set(r["equity"])
+        since = st.get("PAPER5_START")
+        self.p_cfg.setText(f"${float(st.get('PAPER5_STAKE') or 0):,.0f}/call · 5M's own exits"
+                           + (f" · since {since[5:16].replace('T', ' ')}" if since else ""))
+        o = r["open"]
+        if o:
+            col = UP if o["unreal"] >= 0 else DOWN
+            self.p_open.setText(
+                f"<b>Open:</b> <span style='color:{UP if o['dir'] == 'UP' else DOWN};font-weight:700'>{o['dir']}</span> "
+                f"{o['qty']:.2f} @ {o['ask']:.2f} (cost ${o['cost']:.2f}) · now {o['mark']:.2f} · "
+                f"<span style='color:{col}'>{money(o['unreal'])}</span> · if it wins {money(o['if_win'])}")
+        elif not self.win.five.settles():
+            self.p_open.setText(f"<span style='color:{DIM}'>No settled 5M calls found in "
+                                f"{os.path.join(self.win.five.folder, 'calls_5m.csv')}</span>")
+        else:
+            last = r["trades"][-1] if r["trades"] else None
+            self.p_open.setText(f"<span style='color:{DIM}'>Last: {last['dir']} {money(last['pnl'])}</span>" if last
+                                else "")
 
     def toast(self, msg):
         self.log.appendHtml(f"<span style='color:{LIVE}'>» {msg}</span>")
@@ -882,6 +999,10 @@ class FiveMPanel(QWidget):
                            f"feeds {live.get('feed_status', '')}")
         self.fill_calls(calls)
         self.fill_log(s.get("events") or [])
+        try:
+            self.refresh_paper(s, calls, w.get("slug"), sides)
+        except Exception as exc:  # noqa: BLE001
+            log_error(f"5M paper: {exc}")
 
     def fill_calls(self, calls):
         sig = tuple((c.get("id"), c.get("status")) for c in calls[:20])
@@ -972,6 +1093,8 @@ SPEC = {
         ("FIVE_M_AUTOSTART", "Start the 5M engine automatically if it isn't running", "bool", None),
         ("ALERT_5M", "Alert on 5M calls (sound, Windows, phone)", "bool", None),
         ("FIVE_M_DIR", "5M Poly AI folder (blank = Documents\\Trading\\5M Poly AI)", "str", None),
+        ("PAPER5_BANKROLL", "5M paper: starting balance ($)", "float", (1, 1_000_000, 50, 2)),
+        ("PAPER5_STAKE", "5M paper: amount per call ($, includes fee)", "float", (1, 100_000, 5, 2)),
     ],
     "App": [
         ("CHECK_UPDATES", "Check GitHub for updates", "bool", None),
@@ -1875,6 +1998,7 @@ class MainWindow(QMainWindow):
                 "up": {k: (sides.get("UP") or {}).get(k) for k in ("ask", "edge")},
                 "down": {k: (sides.get("DOWN") or {}).get(k) for k in ("ask", "edge")},
                 "wins": sess.get("wins"), "losses": sess.get("losses"), "day_pnl": s.get("day_pnl"),
+                "paper": {k: (getattr(self.five_panel, "last", None) or {}).get(k) for k in ("balance", "pnl", "n")},
                 "calls": [{"time": datetime.fromtimestamp(c.get("t", 0)).strftime("%I:%M %p").lstrip("0"),
                            "dir": c.get("side"), "ask": c.get("entry"), "result": c.get("status"), "pnl": c.get("pnl")}
                           for c in (s.get("calls") or [])[:6]]}

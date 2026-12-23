@@ -259,6 +259,7 @@ function render5(){
   const se=x=>x&&x.ask!=null?`${x.ask.toFixed(2)} · <span style="color:${(x.edge||0)>0?COL.UP:COL.DOWN}">${x.edge==null?'--':((x.edge>=0?'+':'')+(x.edge*100).toFixed(0)+'pp')}</span>`:'--';
   $('m5up').innerHTML=se(m.up);$('m5dn').innerHTML=se(m.down);
   $('m5wl').innerHTML=m.wins==null?'--':`${m.wins}/${m.losses} · <span style="color:${(m.day_pnl||0)>=0?COL.UP:COL.DOWN}">${money(m.day_pnl||0)}</span>`;
+  const pp=m.paper||{};$('m5r').innerHTML=esc(m.ok?(m.reason||''):'5M engine not running')+(pp.balance!=null?` · paper <b style="color:${(pp.pnl||0)>=0?COL.UP:COL.DOWN}">$${pp.balance.toFixed(2)}</b>`:'');
   $('m5calls').innerHTML=(m.calls||[]).slice(0,4).map(c=>`<div><span>${esc(c.time)} <span class="tag ${c.dir}">${c.dir}</span> @ ${c.ask==null?'--':Number(c.ask).toFixed(2)}</span><span style="color:${c.result==='WIN'?COL.UP:(c.result==='LOSS'?COL.DOWN:COL.DIM)}">${esc(c.result||'')} ${typeof c.pnl==='number'?money(c.pnl):''}</span></div>`).join('');
   if(v.startsWith('CALLED')&&v!==last5){card.classList.remove('flash');void card.offsetWidth;card.classList.add('flash');if(navigator.vibrate)navigator.vibrate([200,100,200])}
   last5=v;
