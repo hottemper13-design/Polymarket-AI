@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.9.1"                    # stamped from the git tag by the release build
+APP_VERSION = "2.10.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -601,6 +601,41 @@ class GateRow(QWidget):
             bar.setStyleSheet(f"background:{self.COLORS.get(st, '#2d3540')};border-radius:2px;")
 
 
+class StakeBox(QDoubleSpinBox):
+    """'$10 per trade' box on a paper card: saves the amount and recalculates right away."""
+    def __init__(self, win, key):
+        super().__init__()
+        self.win, self.key = win, key
+        self.setRange(1, 100_000)
+        self.setDecimals(0)
+        self.setSingleStep(5)
+        self.setPrefix("$")
+        self.setSuffix(" per trade")
+        self.setKeyboardTracking(False)           # apply when you stop typing / press Enter
+        self.setToolTip("How much each paper trade uses (fee included). Changes recalculate all past calls.")
+        self.setStyleSheet(f"QDoubleSpinBox {{ background:{PANEL2}; border:1px solid {LINE}; border-radius:7px; "
+                           f"padding:4px 6px; font-weight:600; min-width:120px; }}")
+        self.setValue(float(win.settings.get(key) or 10))
+        self.valueChanged.connect(self.save)
+
+    def save(self, v):
+        st = self.win.settings
+        if abs(float(st.get(self.key) or 0) - v) < 1e-9:
+            return
+        st[self.key] = float(v)
+        try:
+            write_settings(st)
+        except OSError as e:
+            log_error(f"stake save: {e}")
+
+    def sync(self):
+        v = float(self.win.settings.get(self.key) or 10)
+        if not self.hasFocus() and abs(self.value() - v) > 1e-9:
+            self.blockSignals(True)
+            self.setValue(v)
+            self.blockSignals(False)
+
+
 class Sparkline(QWidget):
     def __init__(self):
         super().__init__()
@@ -792,6 +827,8 @@ class FiveMPanel(QWidget):
         ph.addStretch()
         self.p_cfg = lbl("", css=f"color:{DIM};font-size:8.5pt;")
         ph.addWidget(self.p_cfg)
+        self.stake = StakeBox(win, "PAPER5_STAKE")
+        ph.addWidget(self.stake)
         rb = QPushButton("Reset")
         rb.setToolTip("Start counting 5M paper trades from now")
         rb.clicked.connect(self.reset_paper)
@@ -883,7 +920,8 @@ class FiveMPanel(QWidget):
         self.p_dd.set(f"-${r['max_dd']:,.2f}" if r["max_dd"] else "$0.00", DOWN if r["max_dd"] else None, 14)
         self.p_spark.set(r["equity"])
         since = st.get("PAPER5_START")
-        self.p_cfg.setText(f"${float(st.get('PAPER5_STAKE') or 0):,.0f}/call · 5M's own exits"
+        self.stake.sync()
+        self.p_cfg.setText("5M's own exits"
                            + (f" · since {since[5:16].replace('T', ' ')}" if since else ""))
         o = r["open"]
         if o:
@@ -1525,6 +1563,8 @@ class MainWindow(QMainWindow):
         ph.addStretch()
         self.paper_cfg = lbl("", css=f"color:{DIM};font-size:8.5pt;")
         ph.addWidget(self.paper_cfg)
+        self.stake = StakeBox(self, "PAPER_STAKE")
+        ph.addWidget(self.stake)
         rb = QPushButton("Reset")
         rb.setToolTip("Start counting from now with the starting balance")
         rb.clicked.connect(self.reset_paper)
@@ -1854,7 +1894,9 @@ class MainWindow(QMainWindow):
         self.p_dd.set(f"-${r['max_dd']:,.2f}" if r["max_dd"] else "$0.00", DOWN if r["max_dd"] else None, 14)
         self.p_spark.set(r["equity"])
         since = st.get("PAPER_START")
-        self.paper_cfg.setText(f"${float(st.get('PAPER_STAKE') or 0):,.0f}/call · ≤${eng.MAX_ENTRY_PRICE:.2f} · {st.get('PAPER_TAKE')} · "
+        self.stake.sync()
+        cap = f"≤${eng.MAX_ENTRY_PRICE:.2f} · " if eng.MAX_ENTRY_PRICE < 0.985 else ""
+        self.paper_cfg.setText(f"{cap}{st.get('PAPER_TAKE')} · "
                                f"{'exit on advice' if str(st.get('PAPER_EXITS','')).startswith('follow') else 'hold'}"
                                + (f" · since {since[5:16]}" if since else ""))
         o = r["open"]
