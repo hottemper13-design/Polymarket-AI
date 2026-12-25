@@ -42,7 +42,6 @@ class FiveM:
         self.started_proc = None          # engine we launched (so we can stop it on quit)
         self.start_msg = ""
         self.prices = deque(maxlen=900)   # (time, BTC price) seen each second, for the chart
-        self.follow = None                # live_check.Follow5M, set by the app
         self._seen: dict = {}             # call id -> status already reported
         self._primed = False
         self._stop = threading.Event()
@@ -127,8 +126,6 @@ class FiveM:
                 if spot:
                     self.prices.append((time.time(), spot))
                 self._check_calls(st)
-                if self.follow:
-                    self.follow.step(st, time.time())
             except Exception as e:  # noqa: BLE001
                 self.ok = False
                 self.err = type(e).__name__
@@ -144,8 +141,6 @@ class FiveM:
             cid, status = c.get("id"), c.get("status")
             if cid not in self._seen:
                 self._seen[cid] = status
-                if self.follow and status == "called":
-                    self.follow.start(c, st, time.time())
                 if self.on_call:
                     self.on_call(c)
             elif status != self._seen[cid]:

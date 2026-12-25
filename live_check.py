@@ -7,12 +7,7 @@
 #             notes what was really for sale at the call price, and fills only that.
 #   Live on:  the real fills from Polymarket.
 # =============================================================================
-import csv
-import os
-
 ORDER_DELAY_SEC = 1.0          # time for the order to reach Polymarket
-MEASURE_WITHIN_SEC = 10        # no fresh prices by then: leave the call unmeasured
-FIELDS_5M = ["call_id", "ts", "side", "ask", "levels"]
 
 
 def fee(p):
@@ -84,47 +79,3 @@ def real_run(trades):
     for t in trades:
         add(out, t["pnl"], t["won"], t["got"])
     return out
-
-
-class Follow5M:
-    """Notes what was for sale one second after each 5M call."""
-    def __init__(self, path):
-        self.path = path
-        self.done = {}
-        self.cur = None
-        try:
-            with open(path, newline="", encoding="utf-8") as f:
-                self.done = {r["call_id"]: r for r in csv.DictReader(f) if r.get("call_id")}
-        except OSError:
-            pass
-
-    def start(self, c, state, t):
-        slug = ((state.get("live") or {}).get("window") or {}).get("slug")
-        if c.get("entry") and slug == c.get("slug") and t - float(c.get("t") or 0) <= 5:
-            self.cur = {"call_id": c["id"], "ts": int(t), "side": c["side"], "ask": c["entry"],
-                        "slug": slug, "t0": float(c.get("t") or t)}
-
-    def step(self, state, t):
-        x = self.cur
-        if x is None:
-            return
-        live = state.get("live") or {}
-        if t - x["t0"] > MEASURE_WITHIN_SEC or (live.get("window") or {}).get("slug") != x["slug"]:
-            self.cur = None
-            return
-        s = (live.get("sides") or {}).get(x["side"]) or {}
-        if float(live.get("updated") or 0) < x["t0"] + ORDER_DELAY_SEC or (s.get("ask") is None and s.get("bid") is None):
-            return
-        levels = [(s["ask"], s.get("ask_depth") or 0.0)] if s.get("ask") is not None else []
-        row = {**{k: x[k] for k in FIELDS_5M[:4]}, "levels": levels_text(levels, x["ask"])}
-        self.cur = None
-        self.done[row["call_id"]] = row
-        try:
-            new = not os.path.exists(self.path)
-            with open(self.path, "a", newline="", encoding="utf-8") as f:
-                w = csv.DictWriter(f, fieldnames=FIELDS_5M)
-                if new:
-                    w.writeheader()
-                w.writerow(row)
-        except OSError:
-            pass

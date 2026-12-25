@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.15.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.15.1"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -980,18 +980,20 @@ def live_note(c):
         if not c["n"]:
             return "Live trading is on. Real results show up after the first trade settles."
         return "Real trades: same calls and amount as paper."
+    if not c["n"] and "left" in c:
+        return "Live trading is off: a test run with no real money. Checking past calls against Polymarket's trade records."
     if not c["n"]:
         return "Live trading is off, so this is a test run with no real money. It starts with the next call."
     note = f"Live trading is off: a test run with no real money, over {c['n']} call{'s' if c['n'] != 1 else ''}."
     if c["partial"]:
         note += f" {c['partial']} filled only partly."
     if c["past"]:
-        note += (f" {c['past']} past calls are rebuilt from Polymarket's trade records"
+        note += (f" Rebuilt from Polymarket's trade records"
                  + (f"; {c['close']} were too close to be sure." if c["close"] else "."))
     if c.get("left"):
         note += f" Checking {c['left']} more."
     elif c["past"] and c["unknown"]:
-        note += f" {c['unknown']} have no trade record yet."
+        note += f" {c['unknown']} newer calls get added after Polymarket posts that day's trades, each evening."
     return note
 
 
@@ -1768,9 +1770,9 @@ class MainWindow(QMainWindow):
             self.settings["FIVE_M_DIR"] = ""      # a Windows path, from a copied settings.json
         self.five = five_m.FiveM(self.settings.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR)),
                                  on_call=self.on_5m_call, on_result=self.on_5m_result)
-        self.five.follow = live_check.Follow5M(str(DATA_DIR / "live_test_5m.csv"))
-        self.tape5 = tape_backtest.Backtest(str(DATA_DIR / "live_past_5m.csv"), self.five.call_list,
-                                            lambda: self.five.follow.done)
+        # 5M reads a cached order book (up to 30s old), so its own prices can't show what would fill:
+        # use only Polymarket's published trades
+        self.tape5 = tape_backtest.Backtest(str(DATA_DIR / "live_past_5m.csv"), self.five.call_list, lambda: ())
         self.five_panel = FiveMPanel(self)
         self.stack.addWidget(self.five_panel)
         self.five_autostarted = 0.0
@@ -1977,8 +1979,8 @@ class MainWindow(QMainWindow):
         return (self.five.state or {}).get("mode") == "LIVE_TRADE"
 
     def live5_checks(self):
-        """Order book checks for each 5M call: measured as it happened, else from the trade records."""
-        return {**{k: {**r, "past": True} for k, r in list(self.tape5.done.items())}, **self.five.follow.done}
+        """What each 5M call would really have got, from Polymarket's trade records."""
+        return {k: {**r, "past": True} for k, r in list(self.tape5.done.items())}
 
     def sync_5m_amount(self, confirm=False):
         """Give the 5M bot paper's amount. While 5M is live it refuses a raise unless confirmed."""
