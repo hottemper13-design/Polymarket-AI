@@ -140,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.15.1"
+BOT_VERSION = "2.16.0"
 
 
 def _data_dir() -> str:
@@ -1693,6 +1693,14 @@ class BookStream:
         self.ts = 0.0
         self.connected = False
         self.updates = 0
+        self.connected_at = self.dropped_at = 0.0
+        self.hist: deque = deque(maxlen=3000)    # (time, Book), to look back at an exact moment
+
+    def book_at(self, slug: str, t: float) -> Optional[Book]:
+        """The book exactly as it stood at time t, or None if we weren't watching this market then."""
+        if not self.connected or self.slug != slug:
+            return None
+        return next((b for ts, b in reversed(self.hist.copy()) if ts <= t), None)
 
     def fresh_for(self, slug: Optional[str], max_age: float = 600.0) -> Optional[Book]:
         """The stream only sends when the book changes, so a quiet book is still current
@@ -1703,8 +1711,16 @@ class BookStream:
         return None
 
 
-async def book_stream_loop(bs: BookStream, pm: PolyUS) -> None:
+BOOK_5M = BookStream()                   # the 5-minute market's book, for its live test run (no orders)
+
+
+async def book_stream_loop(bs: BookStream, pm: PolyUS, main: Optional[BookStream] = None) -> None:
+    """main: the 15M stream, when bs is only the extra 5M one. The 15M stream always comes first: the 5M one
+    waits for it, and backs off for an hour if the 15M one drops right after the 5M one connects."""
+    tag = "5M live order book" if main else "live order book"
     if not pm.authed:
+        if main:
+            return
         log("Live order book needs a Polymarket US API key - polling the book instead")
         return
     try:
@@ -1715,7 +1731,7 @@ async def book_stream_loop(bs: BookStream, pm: PolyUS) -> None:
         return
     backoff, n = 2.0, 0
     while True:
-        if not bs.want:
+        if not bs.want or (main and not main.connected):
             await asyncio.sleep(1)
             continue
         try:
@@ -1723,16 +1739,19 @@ async def book_stream_loop(bs: BookStream, pm: PolyUS) -> None:
             async with ws_connect(BOOK_WS_URL + BOOK_WS_PATH, additional_headers=headers,
                                   ping_interval=20, ping_timeout=20, open_timeout=15,
                                   max_size=2**22) as ws:
-                bs.connected, bs.slug, backoff = True, None, 2.0
-                log("Polymarket live order book: connected (instant updates)")
+                bs.connected, bs.slug, backoff, bs.connected_at = True, None, 2.0, now()
+                log(f"Polymarket {tag}: connected (instant updates)")
                 rid = None
                 while True:
+                    if main and 0 <= main.dropped_at - bs.connected_at < 30:
+                        raise ConnectionAbortedError("15M order book dropped")
                     if bs.want != bs.slug:
                         if rid:
                             await ws.send(json.dumps({"unsubscribe": {"requestId": rid}}))
                             rid = None
                         if not bs.want:              # new round, market not listed yet: wait
                             bs.slug, bs.book = None, None
+                            bs.hist.clear()
                             continue
                         n += 1
                         rid = f"book-{n}"
@@ -1740,6 +1759,7 @@ async def book_stream_loop(bs: BookStream, pm: PolyUS) -> None:
                             "requestId": rid, "subscriptionType": "SUBSCRIPTION_TYPE_MARKET_DATA",
                             "marketSlugs": [bs.want]}}))
                         bs.slug, bs.book = bs.want, None
+                        bs.hist.clear()
                     try:
                         raw = await asyncio.wait_for(ws.recv(), 1.0)
                     except asyncio.TimeoutError:
@@ -1753,19 +1773,23 @@ async def book_stream_loop(bs: BookStream, pm: PolyUS) -> None:
                         if (md.get("marketSlug") or bs.slug) == bs.slug:
                             bs.book, bs.ts = book_from_marketdata(md), now()
                             bs.updates += 1
+                            bs.hist.append((bs.ts, bs.book))
                     elif isinstance(msg, dict) and msg.get("error"):
-                        log(f"live order book error: {str(msg.get('error'))[:120]}")
+                        log(f"{tag} error: {str(msg.get('error'))[:120]}")
         except asyncio.CancelledError:
             raise
         except Exception as e:
             msg = err_text(e)
             if "401" in msg or "403" in msg:
-                log(f"Live order book refused ({msg}) - check your API key; polling instead for 5 min")
+                bs.dropped_at = now()
+                log(f"{tag} refused ({msg}) - check your API key; polling instead for 5 min")
                 bs.connected = False
                 await asyncio.sleep(300)
                 continue
-            log(f"live order book disconnected ({msg}); reconnecting in {backoff:.0f}s")
-        bs.connected = False
+            if isinstance(e, ConnectionAbortedError) and main:
+                backoff = 3600.0
+            log(f"{tag} disconnected ({msg}); reconnecting in {backoff:.0f}s")
+        bs.connected, bs.dropped_at = False, now()
         await asyncio.sleep(backoff)
         backoff = min(backoff * 2, 60.0)
 
@@ -1923,6 +1947,7 @@ async def main() -> None:
     tasks.append(asyncio.create_task(sampler(feeds)))
     bs = BookStream()
     tasks.append(asyncio.create_task(book_stream_loop(bs, pm)))
+    tasks.append(asyncio.create_task(book_stream_loop(BOOK_5M, pm, main=bs)))
     tasks.append(asyncio.create_task(engine(feeds, pm, stats, bs)))
     await asyncio.gather(*tasks)
 

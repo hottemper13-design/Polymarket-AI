@@ -7,6 +7,10 @@
 #             notes what was really for sale at the call price, and fills only that.
 #   Live on:  the real fills from Polymarket.
 # =============================================================================
+import csv
+import os
+import time
+
 ORDER_DELAY_SEC = 1.0          # time for the order to reach Polymarket
 
 
@@ -40,7 +44,7 @@ def fill_now(text, limit, stake):
 
 def blank(real=False):
     return {"n": 0, "pnl": 0.0, "wins": 0, "losses": 0, "missed": 0, "partial": 0, "real": real,
-            "close": 0, "past": 0, "unknown": 0, "stop_pnl": 0.0}
+            "close": 0, "past": 0, "now": 0, "unknown": 0, "stop_pnl": 0.0}
 
 
 def add(out, pnl, won, got, want=None):
@@ -65,6 +69,7 @@ def test_run(trades, stake, daily_loss=None):
         add(out, pnl, t["won"], got, want)
         out["close"] += t.get("close") == "1"
         out["past"] += bool(t.get("past"))
+        out["now"] += not t.get("past")
         if t.get("day") != day:
             day, day_pnl = t.get("day"), 0.0
         if daily_loss is None or day_pnl > -daily_loss:      # with the daily loss stop
@@ -79,3 +84,50 @@ def real_run(trades):
     for t in trades:
         add(out, t["pnl"], t["won"], t["got"])
     return out
+
+
+class Follow5M:
+    """5M test run, right away: what was for sale one second after each call, from the instant order book.
+    A quick estimate; Polymarket's own trade records replace it when they come out each evening."""
+    FIELDS = ["call_id", "ts", "side", "ask", "levels"]
+
+    def __init__(self, path, stream):
+        self.path, self.stream = path, stream       # stream: btc_engine.BookStream for the 5M market
+        self.done, self.todo = {}, []
+        try:
+            with open(path, newline="", encoding="utf-8") as f:
+                self.done = {r["call_id"]: r for r in csv.DictReader(f) if r.get("call_id") and r.get("levels")}
+        except OSError:
+            pass
+
+    def start(self, c):
+        if c.get("entry") and c.get("slug") and time.time() - float(c.get("t") or 0) <= 8:
+            self.todo.append(c)
+
+    def step(self, state):
+        """Every second: keep the stream on the current 5M market and check calls that are due."""
+        self.stream.want = ((state.get("live") or {}).get("window") or {}).get("slug") or None
+        for c in list(self.todo):
+            t = float(c["t"]) + ORDER_DELAY_SEC
+            if time.time() < t + 0.3:                # let updates from that moment arrive
+                continue
+            bk = self.stream.book_at(c["slug"], t)
+            if bk is None and time.time() < t + 5:
+                continue
+            self.todo.remove(c)
+            if bk is not None:                       # else: not measured, the evening records fill it in
+                side = bk.asks if c["side"] == "UP" else [(round(1 - p, 4), q) for p, q in bk.bids]
+                self.save({"call_id": c["id"], "ts": int(c["t"]), "side": c["side"], "ask": c["entry"],
+                           "levels": levels_text(side, c["entry"])})
+
+    def save(self, row):
+        self.done[row["call_id"]] = row
+        try:
+            new = not os.path.exists(self.path)
+            with open(self.path, "a", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=self.FIELDS)
+                if new:
+                    w.writeheader()
+                w.writerow(row)
+        except OSError:
+            pass
