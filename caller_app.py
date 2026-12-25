@@ -990,7 +990,7 @@ def live_note(c):
     if c["past"] and c["now"]:
         note += f" Newest {c['now']}: quick estimate, confirmed each evening."
     if c["past"]:
-        note += (f" Rebuilt from Polymarket's trade records"
+        note += (" Rebuilt from Polymarket's trade records"
                  + (f"; {c['close']} were too close to be sure." if c["close"] else "."))
     if c.get("left"):
         note += f" Checking {c['left']} more."
