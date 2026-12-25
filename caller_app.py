@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.10.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.11.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -96,18 +96,19 @@ QSS = f"""
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget {{ color: {TEXT}; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 10.5pt; }}
 QFrame#header {{ background: {PANEL}; border-bottom: 1px solid {LINE}; }}
-QFrame#card {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 10px; }}
-QFrame#box {{ background: {PANEL2}; border-radius: 8px; }}
+QFrame#card {{ background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #18202a, stop:1 #141a22);
+                border: 1px solid #252d38; border-radius: 14px; }}
+QFrame#box {{ background: {PANEL2}; border: 1px solid #222a35; border-radius: 10px; }}
 QFrame#side {{ background: {PANEL2}; border: 1px solid {LINE}; border-radius: 10px; }}
-QLabel#cardTitle {{ color: {DIM}; font-size: 9pt; font-weight: 600; letter-spacing: 1px; }}
+QLabel#cardTitle {{ color: #7d8a9c; font-size: 8.5pt; font-weight: 700; letter-spacing: 1.4px; }}
 QLabel#dim {{ color: {DIM}; }}
 QLabel#small {{ color: {DIM}; font-size: 8.5pt; }}
-QPushButton {{ background: {PANEL2}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 7px;
-               padding: 6px 12px; }}
+QPushButton {{ background: {PANEL2}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 9px;
+               padding: 7px 14px; font-weight: 600; }}
 QPushButton:hover {{ border-color: #4b5563; }}
 QPushButton#update {{ border-color: #2f6f45; }}
 QPushButton#updateReady {{ background: #1f7a46; border-color: {UP}; color: #fff; font-weight: 600; }}
-QPlainTextEdit#log {{ background: {LOGBG}; border: none; border-radius: 8px; padding: 6px;
+QPlainTextEdit#log {{ background: {LOGBG}; border: 1px solid #1c232c; border-radius: 10px; padding: 8px;
                       font-family: Consolas, 'Cascadia Mono', monospace; font-size: 9pt; }}
 QTableWidget {{ background: {PANEL}; border: none; gridline-color: #20262f; font-size: 9.5pt; }}
 QTableWidget::item {{ border-bottom: 1px solid #20262f; padding: 4px; }}
@@ -393,9 +394,15 @@ class Card(QFrame):
     def __init__(self, title: str = ""):
         super().__init__()
         self.setObjectName("card")
+        from PySide6.QtWidgets import QGraphicsDropShadowEffect
+        sh = QGraphicsDropShadowEffect(self)
+        sh.setBlurRadius(26)
+        sh.setOffset(0, 6)
+        sh.setColor(QColor(0, 0, 0, 120))
+        self.setGraphicsEffect(sh)
         self.lay = QVBoxLayout(self)
-        self.lay.setContentsMargins(14, 12, 14, 14)
-        self.lay.setSpacing(8)
+        self.lay.setContentsMargins(16, 14, 16, 16)
+        self.lay.setSpacing(9)
         if title:
             self.lay.addWidget(lbl(title.upper(), "cardTitle"))
 
@@ -408,7 +415,7 @@ class StatBox(QFrame):
         v = QVBoxLayout(self)
         v.setContentsMargins(10, 8, 10, 8)
         v.setSpacing(1)
-        self.cap = lbl(caption, css=f"color:{DIM};font-size:8.5pt;")
+        self.cap = lbl(caption.upper(), css="color:#7d8a9c;font-size:7.5pt;font-weight:700;letter-spacing:.8px;")
         self.val = lbl("--", css=f"font-size:{big}px;font-weight:700;")
         v.addWidget(self.cap)
         v.addWidget(self.val)
@@ -557,48 +564,145 @@ class PriceChart(QWidget):
         if strike:
             p.setPen(QPen(QColor(ACCENT), 1.5, Qt.PenStyle.DashLine))
             p.drawLine(QPointF(r.left(), Y(strike)), QPointF(r.right(), Y(strike)))
-            p.drawText(QPointF(r.left() + 4, Y(strike) - 5), f"price to beat {strike:,.2f}")
+            tag = f"to beat {strike:,.2f}"
+            fm = p.fontMetrics()
+            tw = fm.horizontalAdvance(tag) + 14
+            box = QRectF(r.right() - tw - 6, Y(strike) - 20, tw, 17)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(163, 113, 247, 55))
+            p.drawRoundedRect(box, 8, 8)
+            p.setPen(QColor("#d2b8ff"))
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, tag)
         last = series[-1][1]
         col = QColor(UP if (strike is None or last >= strike) else DOWN)
         path = QPainterPath(QPointF(X(series[0][0]), Y(series[0][1])))
         for t, v in series[1:]:
             path.lineTo(X(t), Y(v))
-        p.setPen(QPen(col, 2))
+        from PySide6.QtGui import QLinearGradient
+        area = QPainterPath(path)
+        area.lineTo(X(series[-1][0]), r.bottom())
+        area.lineTo(X(series[0][0]), r.bottom())
+        area.closeSubpath()
+        g = QLinearGradient(0, r.top(), 0, r.bottom())
+        c0, c1 = QColor(col), QColor(col)
+        c0.setAlpha(70)
+        c1.setAlpha(0)
+        g.setColorAt(0, c0)
+        g.setColorAt(1, c1)
+        p.fillPath(area, g)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(col, 2.2))
         p.drawPath(path)
+        halo = QColor(col)
+        halo.setAlpha(70)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(X(series[-1][0]), Y(last)), 9, 9)
         p.setBrush(col)
-        p.drawEllipse(QPointF(X(series[-1][0]), Y(last)), 4, 4)
+        p.drawEllipse(QPointF(X(series[-1][0]), Y(last)), 4.5, 4.5)
         p.setPen(QPen(QColor(DIM), 1, Qt.PenStyle.DotLine))
         xn = X(min(time.time(), t1))
         p.drawLine(QPointF(xn, r.top()), QPointF(xn, r.bottom()))
 
 
+def rgba(hex_color, alpha):
+    """'#2fbf71', 0.12 -> 'rgba(47,191,113,0.12)' (Qt reads 8-digit hex as #AARRGGBB)."""
+    h = hex_color.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+
+
+def pill(text, color, filled=False):
+    """Small rounded badge used in the calls tables."""
+    box = QWidget()
+    h = QHBoxLayout(box)
+    h.setContentsMargins(0, 0, 0, 0)
+    w = QLabel(text)
+    w.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    w.setFixedHeight(20)
+    w.setMinimumWidth(58)
+    bg = color if filled else rgba(color, 0.14)
+    fg = "#0e1116" if filled else color
+    w.setStyleSheet(f"QLabel {{ background:{bg}; color:{fg}; border:1px solid {rgba(color, 0.8)}; "
+                    f"border-radius:10px; padding:0 10px; font-weight:700; font-size:8pt; }}")
+    h.addStretch()
+    h.addWidget(w)
+    h.addStretch()
+    return box
+
+
+class ClockRing(QWidget):
+    """Countdown ring: the arc drains as the round runs. Drop-in for the old clock label:
+    setText('m:ss') and setStyleSheet('...color:#hex...') drive it."""
+    def __init__(self, total_sec, size=124):
+        super().__init__()
+        self.total = total_sec
+        self.setFixedSize(size, size)
+        self.text, self.color, self.secs = "--:--", ACCENT, None
+
+    def setText(self, t):
+        self.text = t
+        try:
+            m, s = t.split(":")
+            self.secs = int(m) * 60 + int(s)
+        except ValueError:
+            self.secs = None
+        self.update()
+
+    def setStyleSheet(self, css):
+        import re as _re
+        m = _re.search(r"color:\s*(#[0-9a-fA-F]{6})", css or "")
+        self.color = m.group(1) if m else ACCENT
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(8, 8, self.width() - 16, self.height() - 16)
+        p.setPen(QPen(QColor("#232b36"), 9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawArc(r, 0, 360 * 16)
+        if self.secs is not None:
+            frac = max(0.0, min(1.0, self.secs / float(self.total)))
+            col = QColor(self.color)
+            glow = QColor(col)
+            glow.setAlpha(60)
+            p.setPen(QPen(glow, 15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(r, 90 * 16, int(frac * 360 * 16))
+            p.setPen(QPen(col, 9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(r, 90 * 16, int(frac * 360 * 16))
+        p.setPen(QColor(TEXT))
+        p.setFont(QFont("Segoe UI", 21, QFont.Weight.Bold))
+        p.drawText(self.rect().adjusted(0, -8, 0, -8), Qt.AlignmentFlag.AlignCenter, self.text)
+        p.setPen(QColor(DIM))
+        p.setFont(QFont("Segoe UI", 7, QFont.Weight.DemiBold))
+        p.drawText(self.rect().adjusted(0, 30, 0, 30), Qt.AlignmentFlag.AlignCenter, "LEFT")
+
+
 class GateRow(QWidget):
-    """The five entry checks as small bars (like 5M's persistence bar), labelled."""
+    """The five entry checks as rounded badges with a tick, cross or dot."""
     LABELS = ["Timing", "Volatility", "Distance", "Signals", "Edge"]
-    COLORS = {"pass": UP, "fail": DOWN, "warn": WARN, "wait": "#2d3540"}
+    STYLE = {"pass": (UP, "✓"), "fail": (DOWN, "✕"), "warn": (WARN, "!"), "wait": ("#3a4452", "•")}
 
     def __init__(self):
         super().__init__()
         h = QHBoxLayout(self)
-        h.setContentsMargins(0, 0, 0, 0)
+        h.setContentsMargins(0, 2, 0, 0)
         h.setSpacing(6)
         self.items = []
         for name in self.LABELS:
-            col = QVBoxLayout()
-            col.setSpacing(3)
-            bar = QFrame()
-            bar.setFixedHeight(5)
-            t = lbl(name, css=f"color:{DIM};font-size:8pt;")
-            t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            col.addWidget(bar)
-            col.addWidget(t)
-            h.addLayout(col)
-            self.items.append(bar)
+            b = QLabel(name)
+            b.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            h.addWidget(b, 1)
+            self.items.append((b, name))
         self.set(["wait"] * 5)
 
     def set(self, states):
-        for bar, st in zip(self.items, states):
-            bar.setStyleSheet(f"background:{self.COLORS.get(st, '#2d3540')};border-radius:2px;")
+        for (b, name), st in zip(self.items, states):
+            col, icon = self.STYLE.get(st, self.STYLE["wait"])
+            on = st != "wait"
+            b.setText(f"{icon}  {name}")
+            b.setStyleSheet(f"QLabel {{ color:{col if on else '#6b7686'}; background:{rgba(col, 0.13) if on else '#1a212b'}; "
+                            f"border:1px solid {rgba(col, 0.45) if on else '#252d38'}; border-radius:11px; "
+                            f"padding:4px 6px; font-size:8.5pt; font-weight:700; }}")
 
 
 class StakeBox(QDoubleSpinBox):
@@ -667,6 +771,19 @@ class Sparkline(QWidget):
         path = QPainterPath(QPointF(X(0), Y(v[0])))
         for i, x in enumerate(v[1:], 1):
             path.lineTo(X(i), Y(x))
+        from PySide6.QtGui import QLinearGradient
+        area = QPainterPath(path)
+        area.lineTo(X(len(v) - 1), r.bottom())
+        area.lineTo(X(0), r.bottom())
+        area.closeSubpath()
+        g = QLinearGradient(0, r.top(), 0, r.bottom())
+        c0, c1 = QColor(col), QColor(col)
+        c0.setAlpha(80)
+        c1.setAlpha(0)
+        g.setColorAt(0, c0)
+        g.setColorAt(1, c1)
+        p.fillPath(area, g)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(col, 2))
         p.drawPath(path)
 
@@ -757,13 +874,15 @@ class FiveMPanel(QWidget):
 
         # hero
         hero = Card()
+        self.hero_card, self.hero_col = hero, None
         top = QHBoxLayout()
         top.setSpacing(18)
         cl = QVBoxLayout()
-        cl.setSpacing(2)
-        self.clock = lbl("--:--", css="font-size:46px;font-weight:700;")
-        self.win_lbl = lbl("5-minute window", css=f"color:{DIM};font-size:9pt;")
-        cl.addWidget(self.clock)
+        cl.setSpacing(4)
+        self.clock = ClockRing(300)
+        self.win_lbl = lbl("5-minute window", css=f"color:{DIM};font-size:8.5pt;")
+        self.win_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cl.addWidget(self.clock, 0, Qt.AlignmentFlag.AlignHCenter)
         cl.addWidget(self.win_lbl)
         top.addLayout(cl)
         vr = QVBoxLayout()
@@ -817,6 +936,7 @@ class FiveMPanel(QWidget):
         self.tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self.tbl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tbl.verticalHeader().setDefaultSectionSize(32)
         cc.lay.addWidget(self.tbl)
         left.addWidget(cc, 1)
 
@@ -858,9 +978,9 @@ class FiveMPanel(QWidget):
         self.stat = {}
         for k in ("Day PnL", "W / L", "Session PnL", "Win rate"):
             col = QVBoxLayout()
-            col.setSpacing(0)
-            col.addWidget(lbl(k, css=f"color:{DIM};font-size:8.5pt;"))
-            v = lbl("--", css="font-size:18px;font-weight:700;")
+            col.setSpacing(2)
+            col.addWidget(lbl(k.upper(), css="color:#7d8a9c;font-size:7.5pt;font-weight:700;letter-spacing:.8px;"))
+            v = lbl("--", css="font-size:20px;font-weight:700;")
             col.addWidget(v)
             st.addLayout(col)
             self.stat[k] = v
@@ -988,15 +1108,21 @@ class FiveMPanel(QWidget):
             self.clock.setText(f"{int(left)//60}:{int(left)%60:02d}")
             tmax = (s.get("settings") or {}).get("TAU_MAX", 150)
             tmin = (s.get("settings") or {}).get("TAU_MIN", 20)
-            self.clock.setStyleSheet("font-size:46px;font-weight:700;" +
-                                     (f"color:{LIVE};" if tmin <= left <= tmax else ""))
+            self.clock.setStyleSheet("color:" + (LIVE if tmin <= left <= tmax else (WARN if left <= 60 else ACCENT)) + ";")
             tt = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
-            self.win_lbl.setText(f"window {tt(w['start'])} – {tt(w['end'])}" if w.get("start") else "")
+            self.win_lbl.setText(f"{tt(w['start'])} – {tt(w['end'])}" if w.get("start") else "")
         v = live.get("verdict") or "--"
         vcol = (UP if "UP" in v else DOWN) if v.startswith("CALLED") else \
                (LIVE if v.startswith("WATCHING") else (WARN if v in ("NO TRADE", "WAITING FOR DATA") else DIM))
         self.verdict.setText(v)
-        self.verdict.setStyleSheet(f"font-size:26px;font-weight:800;color:{vcol};")
+        self.verdict.setStyleSheet(f"font-size:28px;font-weight:800;color:{vcol};")
+        tint = vcol if (v.startswith("CALLED") or v.startswith("WATCHING")) else None
+        if tint != self.hero_col:
+            self.hero_col = tint
+            self.hero_card.setStyleSheet(
+                f"QFrame#card {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {rgba(tint, 0.18)}, "
+                f"stop:0.5 #18202a, stop:1 #141a22); border:1px solid {rgba(tint, 0.5)}; border-radius:14px; }}"
+                if tint else "")
         self.reason.setText(live.get("reason") or "")
         calls = s.get("calls") or []
         cur = calls[0] if calls and calls[0].get("slug") == w.get("slug") else None
@@ -1060,12 +1186,18 @@ class FiveMPanel(QWidget):
                     fmt(c.get("edge"), "{:+.3f}", "--"), f"T-{c.get('tau', '')}s",
                     res + (f" {pnl:+.2f}" if isinstance(pnl, (int, float)) else "")]
             for j, val in enumerate(vals):
-                it = QTableWidgetItem(str(val))
+                self.tbl.removeCellWidget(i, j)
                 if j == 1:
-                    it.setForeground(QBrush(QColor(UP if c.get("side") == "UP" else DOWN)))
-                if j == 6:
-                    it.setForeground(QBrush(QColor(UP if res == "WIN" else (DOWN if res == "LOSS" else DIM))))
-                self.tbl.setItem(i, j, it)
+                    self.tbl.setItem(i, j, QTableWidgetItem(""))
+                    self.tbl.setCellWidget(i, j, pill(str(val), UP if c.get("side") == "UP" else DOWN))
+                elif j == 6:
+                    self.tbl.setItem(i, j, QTableWidgetItem(""))
+                    win_ = res.startswith("WIN")
+                    loss_ = res.startswith("LOSS")
+                    rc = UP if win_ else (DOWN if loss_ else LIVE)
+                    self.tbl.setCellWidget(i, j, pill(str(val).upper(), rc, filled=win_ or loss_))
+                else:
+                    self.tbl.setItem(i, j, QTableWidgetItem(str(val)))
 
     def fill_log(self, events):
         import html as _html
@@ -1479,13 +1611,16 @@ class MainWindow(QMainWindow):
 
         # ---- hero
         hero = Card()
+        self.hero_card = hero
+        self.hero_col = None
         top = QHBoxLayout()
         top.setSpacing(18)
         cl = QVBoxLayout()
-        cl.setSpacing(2)
-        self.count_lbl = lbl("--:--", css="font-size:46px;font-weight:700;")
-        self.round_lbl = lbl("window", css=f"color:{DIM};font-size:9pt;")
-        cl.addWidget(self.count_lbl)
+        cl.setSpacing(4)
+        self.count_lbl = ClockRing(900)
+        self.round_lbl = lbl("window", css=f"color:{DIM};font-size:8.5pt;")
+        self.round_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cl.addWidget(self.count_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
         cl.addWidget(self.round_lbl)
         top.addLayout(cl)
         vr = QVBoxLayout()
@@ -1552,6 +1687,7 @@ class MainWindow(QMainWindow):
         self.calls_tbl.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self.calls_tbl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.calls_tbl.setMinimumHeight(150)
+        self.calls_tbl.verticalHeader().setDefaultSectionSize(32)
         calls.lay.addWidget(self.calls_tbl)
         left.addWidget(calls, 1)
         self.calls_sig = None
@@ -1599,9 +1735,9 @@ class MainWindow(QMainWindow):
         self.stat = {}
         for k in ("Day PnL", "W / L", "Total PnL", "Win rate"):
             col = QVBoxLayout()
-            col.setSpacing(0)
-            col.addWidget(lbl(k, css=f"color:{DIM};font-size:8.5pt;"))
-            v = lbl("--", css="font-size:18px;font-weight:700;")
+            col.setSpacing(2)
+            col.addWidget(lbl(k.upper(), css="color:#7d8a9c;font-size:7.5pt;font-weight:700;letter-spacing:.8px;"))
+            v = lbl("--", css="font-size:20px;font-weight:700;")
             col.addWidget(v)
             st.addLayout(col)
             self.stat[k] = v
@@ -1743,7 +1879,7 @@ class MainWindow(QMainWindow):
             w0, w1 = eng.window_bounds(now)
             sec_left = w1 - now
             self.count_lbl.setText(f"{int(sec_left)//60}:{int(sec_left)%60:02d}")
-            self.round_lbl.setText(f"window {t(w0)} – {t(w1)}")
+            self.round_lbl.setText(f"{t(w0)} – {t(w1)}")
             waited = int(now - self.started_at)
             self.call_big.setText("STARTING")
             self.call_sub.setText(f"Connecting to price feeds and Polymarket… ({waited}s)"
@@ -1753,10 +1889,9 @@ class MainWindow(QMainWindow):
         emax, emin = s.get("eval_max", 240), s.get("eval_min", 65)
         in_eval = emin <= sec_left <= emax
         self.count_lbl.setText(f"{int(sec_left)//60}:{int(sec_left)%60:02d}")
-        self.count_lbl.setStyleSheet("font-size:46px;font-weight:700;"
-                                     + (f"color:{LIVE};" if in_eval else (f"color:{WARN};" if sec_left <= 60 else "")))
-        self.round_lbl.setText(f"window {t(s['w_start'])} – {t(s['w_end'])}"
-                               + ("  ·  calls open" if in_eval else ""))
+        self.count_lbl.setStyleSheet("color:" + (LIVE if in_eval else (WARN if sec_left <= 60 else ACCENT)) + ";")
+        self.round_lbl.setText(f"{t(s['w_start'])} – {t(s['w_end'])}"
+                               + ("\ncalls open" if in_eval else ""))
         self.slug_lbl.setText(s.get("slug") or "searching for market…")
 
         # verdict
@@ -1791,7 +1926,16 @@ class MainWindow(QMainWindow):
             sub = (f"<span style='color:{DOWN};font-weight:700'>Engine not responding "
                    f"(last update {int(stale)}s ago) - see Activity / app_errors.log</span><br>") + sub
         self.call_big.setText(head)
-        self.call_big.setStyleSheet(f"font-size:26px;font-weight:800;letter-spacing:.5px;color:{col};")
+        self.call_big.setStyleSheet(f"font-size:28px;font-weight:800;letter-spacing:.5px;color:{col};")
+        tint = col if (cd or (s.get("headsup") and not cd)) else None
+        if tint != self.hero_col:
+            self.hero_col = tint
+            if tint:
+                self.hero_card.setStyleSheet(
+                    f"QFrame#card {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {rgba(tint, 0.20)}, "
+                    f"stop:0.5 #18202a, stop:1 #141a22); border:1px solid {rgba(tint, 0.55)}; border-radius:14px; }}")
+            else:
+                self.hero_card.setStyleSheet("")
         self.call_sub.setText(sub)
         self.gates.set(s.get("gates") or ["wait"] * 5)
 
@@ -1932,10 +2076,11 @@ class MainWindow(QMainWindow):
                                                (self.tab_btns[1], "5-MINUTE", v5, c5))):
             on = self.stack.currentIndex() == i
             b.setText(f"{name}   ·   {v}" if v else name)
-            b.setStyleSheet(f"QPushButton {{ background:{PANEL if on else BG}; color:{TEXT if on else DIM};"
-                            f"border:1px solid {LINE if on else BG}; border-bottom:2px solid {col if on else BG};"
-                            f"border-radius:8px; padding:7px 14px; font-weight:600; }}"
-                            f"QPushButton:hover {{ color:{TEXT}; }}")
+            b.setStyleSheet(f"QPushButton {{ background:{'#1c2430' if on else 'transparent'}; "
+                            f"color:{TEXT if on else '#7d8a9c'}; border:1px solid {'#2c3644' if on else 'transparent'}; "
+                            f"border-left:3px solid {col if on else 'transparent'}; border-radius:12px; "
+                            f"padding:8px 16px; font-weight:700; letter-spacing:.4px; }}"
+                            f"QPushButton:hover {{ color:{TEXT}; background:#18202a; }}")
         self.tab_btns[1].setVisible(bool(self.settings.get("FIVE_M_ENABLED", True)))
 
     def on_5m_call(self, c):          # runs on the 5M polling thread
@@ -2081,16 +2226,18 @@ class MainWindow(QMainWindow):
             vals = [tl, d, fmt(eng.to_float(a), "{:.2f}", "--"), fmt(eng.to_float(mp), "{:.0%}", "--"),
                     fmt(eng.to_float(e), "{:+.3f}", "--"), f"T-{sl}s" if sl not in (None, "") else "", res]
             for j, v in enumerate(vals):
-                it = QTableWidgetItem(str(v))
+                self.calls_tbl.removeCellWidget(i, j)
                 if j == 1:
-                    it.setForeground(QBrush(QColor(UP if d == "UP" else DOWN)))
-                    f = it.font()
-                    f.setBold(True)
-                    it.setFont(f)
-                if j == 6:
-                    it.setForeground(QBrush(QColor(UP if res == "WIN" else (DOWN if res == "LOSS" else DIM))))
-                self.calls_tbl.setItem(i, j, it)
+                    self.calls_tbl.setItem(i, j, QTableWidgetItem(""))
+                    self.calls_tbl.setCellWidget(i, j, pill(str(v), UP if d == "UP" else DOWN))
+                elif j == 6:
+                    self.calls_tbl.setItem(i, j, QTableWidgetItem(""))
+                    rc = UP if res == "WIN" else (DOWN if res == "LOSS" else (LIVE if res == "open" else DIM))
+                    self.calls_tbl.setCellWidget(i, j, pill(str(v).upper(), rc, filled=res in ("WIN", "LOSS")))
+                else:
+                    self.calls_tbl.setItem(i, j, QTableWidgetItem(str(v)))
         if not items:
+            self.calls_tbl.setRowCount(0)
             self.calls_tbl.setRowCount(1)
             it = QTableWidgetItem("No calls yet. Calls only fire between 4:00 and 1:05 left when every check passes.")
             it.setForeground(QBrush(QColor(DIM)))
