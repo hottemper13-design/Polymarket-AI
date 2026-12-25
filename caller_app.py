@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.11.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.12.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -92,43 +92,44 @@ DATA_DIR = Path(eng.SCRIPT_DIR)
 ERROR_LOG = DATA_DIR / "app_errors.log"
 
 # ---------------------------------------------------------------- colors (same palette as 5M Poly AI)
-BG = "#0e1116"
-PANEL = "#161b22"
-PANEL2 = "#1c232c"
-LINE = "#2a323d"
-TEXT = "#e6edf3"
-DIM = "#8b949e"
+BG = "#101216"
+PANEL = "#181b21"
+PANEL2 = "#20242c"
+LINE = "#2a2f38"
+TEXT = "#e8eaed"
+DIM = "#8d95a1"
 UP = "#2fbf71"
 DOWN = "#f0565b"
 WARN = "#e3b341"
 LIVE = "#58a6ff"
-ACCENT = "#a371f7"
-LOGBG = "#0b0e12"
+ACCENT = "#c3c8d0"            # neutral: color is kept for up/down and what needs attention
+LOGBG = "#13161b"
 # older names used elsewhere in this file
 CARD, CARD_EDGE, MINT, PINK, GOLD, BLUE, GREY = PANEL, LINE, UP, DOWN, WARN, LIVE, "#2d3540"
 
 QSS = f"""
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget {{ color: {TEXT}; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 10.5pt; }}
-QFrame#header {{ background: {PANEL}; border-bottom: 1px solid {LINE}; }}
-QFrame#card {{ background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #18202a, stop:1 #141a22);
-                border: 1px solid #252d38; border-radius: 14px; }}
-QFrame#box {{ background: {PANEL2}; border: 1px solid #222a35; border-radius: 10px; }}
-QFrame#side {{ background: {PANEL2}; border: 1px solid {LINE}; border-radius: 10px; }}
-QLabel#cardTitle {{ color: #7d8a9c; font-size: 8.5pt; font-weight: 700; letter-spacing: 1.4px; }}
+QFrame#header {{ background: {BG}; }}
+QFrame#card {{ background: {PANEL}; border: none; border-radius: 12px; }}
+QFrame#box, QFrame#side {{ background: transparent; border: none; }}
+QLabel#cardTitle {{ color: {DIM}; font-size: 10pt; font-weight: 600; }}
 QLabel#dim {{ color: {DIM}; }}
 QLabel#small {{ color: {DIM}; font-size: 8.5pt; }}
-QPushButton {{ background: {PANEL2}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 9px;
-               padding: 7px 14px; font-weight: 600; }}
-QPushButton:hover {{ border-color: #4b5563; }}
-QPushButton#update {{ border-color: #2f6f45; }}
+QPushButton {{ background: transparent; color: {DIM}; border: none; border-radius: 8px;
+               padding: 7px 12px; font-weight: 600; }}
+QPushButton:hover {{ color: {TEXT}; background: {PANEL2}; }}
+QPushButton:checked {{ color: {TEXT}; background: {PANEL2}; }}
+QDialog QPushButton, QPushButton#solid {{ background: {PANEL2}; color: {TEXT}; }}
+QDialog QPushButton:hover, QPushButton#solid:hover {{ background: {LINE}; }}
 QPushButton#updateReady {{ background: #1f7a46; border-color: {UP}; color: #fff; font-weight: 600; }}
-QPlainTextEdit#log {{ background: {LOGBG}; border: 1px solid #1c232c; border-radius: 10px; padding: 8px;
+QPlainTextEdit#log {{ background: {LOGBG}; border: none; border-radius: 8px; padding: 8px;
                       font-family: Consolas, 'Cascadia Mono', monospace; font-size: 9pt; }}
 QTableWidget {{ background: {PANEL}; border: none; gridline-color: #20262f; font-size: 9.5pt; }}
-QTableWidget::item {{ border-bottom: 1px solid #20262f; padding: 4px; }}
+QTableWidget::item {{ border-bottom: 1px solid #22262e; padding: 4px 6px; }}
+QHeaderView {{ background: {PANEL}; border: none; }}
 QHeaderView::section {{ background: {PANEL}; color: {DIM}; border: none; border-bottom: 1px solid {LINE};
-                        padding: 4px 6px; font-size: 8.5pt; font-weight: 600; }}
+                        padding: 4px 6px; font-size: 9pt; font-weight: 500; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{ background: {LOGBG}; border: 1px solid {LINE};
                         border-radius: 6px; padding: 3px; }}
 QTabWidget::pane {{ border: 1px solid {LINE}; border-radius: 8px; }}
@@ -146,7 +147,7 @@ APP_DEFAULTS = {
     "NTFY_ENABLED": False, "NTFY_SERVER": "https://ntfy.sh", "NTFY_TOPIC": "",
     "ALERT_HEADSUP": True, "ALERT_STRONG": True, "ALERT_PRICED_IN": True, "ALERT_EXIT": True, "ALERT_RESULTS": False,
     "SOUND": True, "CHECK_UPDATES": True, "AUTO_INSTALL_UPDATES": True, "UPDATE_REPO": "",
-    "KEEP_IN_TRAY": True, "SKIPPED_UPDATE": "",
+    "KEEP_IN_TRAY": True, "SHOW_DETAILS": True, "SKIPPED_UPDATE": "",
     "PAPER_BANKROLL": 100.0, "PAPER_STAKE": 10.0, "PAPER_TAKE": "all calls",
     "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
     "PHONE_ENABLED": True, "PHONE_PORT": 8792, "PHONE_TOKEN": "",
@@ -410,47 +411,48 @@ def lbl(text="", name=None, css=None, wrap=False):
     return w
 
 
+def nice(text):
+    """'STRONG BUY UP' -> 'Strong buy UP' (the call direction stays in capitals)."""
+    words = [w if w in ("UP", "DOWN") else w.lower() for w in str(text).split()]
+    out = " ".join(words)
+    return out[:1].upper() + out[1:]
+
+
 class Card(QFrame):
     def __init__(self, title: str = ""):
         super().__init__()
         self.setObjectName("card")
-        from PySide6.QtWidgets import QGraphicsDropShadowEffect
-        sh = QGraphicsDropShadowEffect(self)
-        sh.setBlurRadius(26)
-        sh.setOffset(0, 6)
-        sh.setColor(QColor(0, 0, 0, 120))
-        self.setGraphicsEffect(sh)
         self.lay = QVBoxLayout(self)
-        self.lay.setContentsMargins(16, 14, 16, 16)
+        self.lay.setContentsMargins(20, 18, 20, 18)
         self.lay.setSpacing(9)
         if title:
-            self.lay.addWidget(lbl(title.upper(), "cardTitle"))
+            self.lay.addWidget(lbl(title, "cardTitle"))
 
 
 class StatBox(QFrame):
-    """Small dark box: dim caption over a bold number (the 5M .kv tiles)."""
+    """Dim caption over a number."""
     def __init__(self, caption, big=16):
         super().__init__()
         self.setObjectName("box")
         v = QVBoxLayout(self)
-        v.setContentsMargins(10, 8, 10, 8)
-        v.setSpacing(1)
-        self.cap = lbl(caption.upper(), css="color:#7d8a9c;font-size:7.5pt;font-weight:700;letter-spacing:.8px;")
-        self.val = lbl("--", css=f"font-size:{big}px;font-weight:700;")
+        v.setContentsMargins(0, 2, 0, 2)
+        v.setSpacing(2)
+        self.cap = lbl(caption, css=f"color:{DIM};font-size:9pt;")
+        self.val = lbl("--", css=f"font-size:{big}px;font-weight:600;")
         v.addWidget(self.cap)
         v.addWidget(self.val)
 
     def set(self, text, color=None, big=None):
         self.val.setText(text)
         size = big or 16
-        self.val.setStyleSheet(f"font-size:{size}px;font-weight:700;" + (f"color:{color};" if color else ""))
+        self.val.setStyleSheet(f"font-size:{size}px;font-weight:600;" + (f"color:{color};" if color else ""))
 
 
 class ProbBar(QWidget):
-    """DOWN-red -> grey -> UP-green bar with a white pin at P(Up)."""
+    """Thin bar: the green part is the chance of UP, the red part the chance of DOWN."""
     def __init__(self):
         super().__init__()
-        self.setFixedHeight(22)
+        self.setFixedHeight(6)
         self.p = None
 
     def set(self, p):
@@ -458,21 +460,17 @@ class ProbBar(QWidget):
         self.update()
 
     def paintEvent(self, _):
-        from PySide6.QtGui import QLinearGradient
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(2, 6, self.width() - 4, 10)
-        g = QLinearGradient(r.left(), 0, r.right(), 0)
-        g.setColorAt(0, QColor(DOWN))
-        g.setColorAt(0.5, QColor("#3a3f47"))
-        g.setColorAt(1, QColor(UP))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(g)
-        p.drawRoundedRect(r, 5, 5)
+        full = QPainterPath()
+        full.addRoundedRect(QRectF(self.rect()), 3, 3)
+        p.setClipPath(full)
+        p.fillRect(self.rect(), QColor(LINE))
         if self.p is not None:
-            x = r.left() + max(0.0, min(1.0, self.p)) * r.width()
-            p.setBrush(QColor("#ffffff"))
-            p.drawRoundedRect(QRectF(x - 2, 2, 4, 18), 2, 2)
+            x = max(0.0, min(1.0, self.p)) * self.width()
+            p.fillRect(QRectF(0, 0, x - 1, self.height()), QColor(UP))
+            p.fillRect(QRectF(x + 1, 0, self.width() - x, self.height()), QColor(DOWN))
 
 
 class SideCard(QFrame):
@@ -482,21 +480,22 @@ class SideCard(QFrame):
         self.side = side
         self.setObjectName("side")
         col = UP if side == "UP" else DOWN
-        self.setStyleSheet(f"QFrame#side {{ background:{PANEL2}; border:1px solid {LINE}; "
-                           f"border-top:3px solid {col}; border-radius:10px; }}")
         v = QVBoxLayout(self)
-        v.setContentsMargins(12, 10, 12, 10)
+        v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(4)
         top = QHBoxLayout()
-        top.addWidget(lbl(side, css="font-size:15px;font-weight:700;"))
+        top.addWidget(lbl(side, css=f"font-size:15px;font-weight:700;color:{col};"))
         top.addStretch()
-        self.ask_lbl = lbl("ask --", css=f"color:{DIM};")
+        self.ask_lbl = lbl("--", css="font-size:22px;font-weight:600;")
         top.addWidget(self.ask_lbl)
         v.addLayout(top)
-        self.edge = lbl("--", css="font-size:22px;font-weight:700;")
+        self.edge = lbl("--", css=f"color:{DIM};")
+        self.edge.setAlignment(Qt.AlignmentFlag.AlignRight)
         v.addWidget(self.edge)
         self.rows = {}
-        grid = QGridLayout()
+        self.more = QWidget()                     # shown with Details
+        grid = QGridLayout(self.more)
+        grid.setContentsMargins(0, 4, 0, 0)
         grid.setVerticalSpacing(2)
         for i, k in enumerate(["Model win %", "Best bid", "Taker fee", "Net edge (ask + fee)"]):
             a = lbl(k, css=f"color:{DIM};font-size:9.5pt;")
@@ -505,35 +504,27 @@ class SideCard(QFrame):
             grid.addWidget(a, i, 0)
             grid.addWidget(b, i, 1)
             self.rows[k] = b
-        v.addLayout(grid)
+        v.addWidget(self.more)
 
-    def set(self, ask, bid, p):
-        self.ask_lbl.setText(f"ask {fmt(ask, '{:.2f}', '--')}")
+    def set(self, ask, bid, p, fee=None):
+        self.ask_lbl.setText(fmt(ask, "${:.2f}", "--"))
         if ask is None or p is None:
-            self.edge.setText("--")
-            self.edge.setStyleSheet("font-size:22px;font-weight:700;")
+            self.edge.setText("no price yet")
+            self.edge.setStyleSheet(f"color:{DIM};")
             for k in self.rows:
                 self.rows[k].setText("--")
             if p is not None:
                 self.rows["Model win %"].setText(f"{p:.1%}")
             return
-        fee = eng.taker_fee(ask)
+        fee = eng.taker_fee(ask) if fee is None else fee
         net = p - ask - fee
-        col = UP if net > 0 else DOWN
-        self.edge.setText(f"{'+' if net >= 0 else ''}{net * 100:.1f}pp")
-        self.edge.setStyleSheet(f"font-size:22px;font-weight:700;color:{col};")
+        col = UP
+        self.edge.setText(f"edge {net * 100:+.1f} pts")
+        self.edge.setStyleSheet(f"color:{col if net > 0 else DIM};")
         self.rows["Model win %"].setText(f"{p:.1%}")
         self.rows["Best bid"].setText(fmt(bid, "{:.2f}", "--"))
         self.rows["Taker fee"].setText(f"{fee:.3f}")
         self.rows["Net edge (ask + fee)"].setText(f"{net:+.3f}")
-
-
-class Chip(QLabel):
-    def set(self, text, ok):
-        dot = UP if ok else DOWN
-        self.setText(f"<span style='color:{dot}'>&#9679;</span> {text}")
-        self.setStyleSheet(f"background:{PANEL2};border:1px solid {LINE};border-radius:7px;"
-                           f"padding:5px 9px;font-size:9pt;")
 
 
 class PriceChart(QWidget):
@@ -568,61 +559,36 @@ class PriceChart(QWidget):
         X = lambda t: r.left() + (t - t0) / (t1 - t0) * r.width()
         Y = lambda v: r.bottom() - (v - lo) / (hi - lo) * r.height()
         p.fillRect(QRectF(QPointF(X(w1 - emax), r.top()), QPointF(X(w1 - emin), r.bottom())),
-                   QColor(88, 166, 255, 26))
-        p.fillRect(QRectF(QPointF(X(w1 - 60), r.top()), QPointF(X(w1), r.bottom())), QColor(227, 179, 65, 30))
-        p.fillRect(QRectF(QPointF(X(w0 - 60), r.top()), QPointF(X(w0), r.bottom())), QColor(255, 255, 255, 12))
+                   QColor(255, 255, 255, 9))
+        p.fillRect(QRectF(QPointF(X(w1 - 60), r.top()), QPointF(X(w1), r.bottom())), QColor(255, 255, 255, 16))
         p.setFont(QFont("Segoe UI", 8))
-        for i in range(5):
-            v = lo + (hi - lo) * i / 4
+        for i in range(3):
+            v = lo + (hi - lo) * i / 2
             y = Y(v)
-            p.setPen(QPen(QColor("#20262f"), 1))
-            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
             p.setPen(QColor(DIM))
             p.drawText(QPointF(r.right() + 6, y + 4), f"{v:,.0f}")
-        for k, name in ((w0, "open"), (w1 - emax, "calls"), (w1 - 60, "settle")):
+        for k, name in ((w0, "open"), (w1 - emax, "calls open"), (w1 - 60, "settles")):
             p.drawText(QPointF(X(k) + 3, r.bottom() + 14), name)
         if strike:
-            p.setPen(QPen(QColor(ACCENT), 1.5, Qt.PenStyle.DashLine))
+            p.setPen(QPen(QColor("#7b8390"), 1.2, Qt.PenStyle.DashLine))
             p.drawLine(QPointF(r.left(), Y(strike)), QPointF(r.right(), Y(strike)))
-            tag = f"to beat {strike:,.2f}"
+            tag = f"price to beat {strike:,.2f}"
             fm = p.fontMetrics()
             tw = fm.horizontalAdvance(tag) + 14
             box = QRectF(r.right() - tw - 6, Y(strike) - 20, tw, 17)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(163, 113, 247, 55))
-            p.drawRoundedRect(box, 8, 8)
-            p.setPen(QColor("#d2b8ff"))
+            p.setPen(QColor(DIM))
             p.drawText(box, Qt.AlignmentFlag.AlignCenter, tag)
         last = series[-1][1]
         col = QColor(UP if (strike is None or last >= strike) else DOWN)
         path = QPainterPath(QPointF(X(series[0][0]), Y(series[0][1])))
         for t, v in series[1:]:
             path.lineTo(X(t), Y(v))
-        from PySide6.QtGui import QLinearGradient
-        area = QPainterPath(path)
-        area.lineTo(X(series[-1][0]), r.bottom())
-        area.lineTo(X(series[0][0]), r.bottom())
-        area.closeSubpath()
-        g = QLinearGradient(0, r.top(), 0, r.bottom())
-        c0, c1 = QColor(col), QColor(col)
-        c0.setAlpha(70)
-        c1.setAlpha(0)
-        g.setColorAt(0, c0)
-        g.setColorAt(1, c1)
-        p.fillPath(area, g)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(col, 2.2))
         p.drawPath(path)
-        halo = QColor(col)
-        halo.setAlpha(70)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(halo)
-        p.drawEllipse(QPointF(X(series[-1][0]), Y(last)), 9, 9)
         p.setBrush(col)
-        p.drawEllipse(QPointF(X(series[-1][0]), Y(last)), 4.5, 4.5)
-        p.setPen(QPen(QColor(DIM), 1, Qt.PenStyle.DotLine))
-        xn = X(min(time.time(), t1))
-        p.drawLine(QPointF(xn, r.top()), QPointF(xn, r.bottom()))
+        p.drawEllipse(QPointF(X(series[-1][0]), Y(last)), 4, 4)
 
 
 def rgba(hex_color, alpha):
@@ -632,75 +598,27 @@ def rgba(hex_color, alpha):
 
 
 def pill(text, color, filled=False):
-    """Small rounded badge used in the calls tables."""
-    box = QWidget()
-    h = QHBoxLayout(box)
-    h.setContentsMargins(0, 0, 0, 0)
+    """Colored word for the calls tables."""
     w = QLabel(text)
-    w.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    w.setFixedHeight(20)
-    w.setMinimumWidth(58)
-    bg = color if filled else rgba(color, 0.14)
-    fg = "#0e1116" if filled else color
-    w.setStyleSheet(f"QLabel {{ background:{bg}; color:{fg}; border:1px solid {rgba(color, 0.8)}; "
-                    f"border-radius:10px; padding:0 10px; font-weight:700; font-size:8pt; }}")
-    h.addStretch()
-    h.addWidget(w)
-    h.addStretch()
-    return box
+    w.setStyleSheet(f"QLabel {{ color:{color}; padding:0 3px; font-weight:600; background:transparent; }}")
+    return w
 
 
-class ClockRing(QWidget):
-    """Countdown ring: the arc drains as the round runs. Drop-in for the old clock label:
-    setText('m:ss') and setStyleSheet('...color:#hex...') drive it."""
-    def __init__(self, total_sec, size=124):
-        super().__init__()
-        self.total = total_sec
-        self.setFixedSize(size, size)
-        self.text, self.color, self.secs = "--:--", ACCENT, None
-
-    def setText(self, t):
-        self.text = t
-        try:
-            m, s = t.split(":")
-            self.secs = int(m) * 60 + int(s)
-        except ValueError:
-            self.secs = None
-        self.update()
+class Clock(QLabel):
+    """Time left, as plain large text. setStyleSheet('color:#hex;') sets the color."""
+    def __init__(self):
+        super().__init__("--:--")
+        self.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.setStyleSheet(f"color:{TEXT};")
 
     def setStyleSheet(self, css):
-        import re as _re
-        m = _re.search(r"color:\s*(#[0-9a-fA-F]{6})", css or "")
-        self.color = m.group(1) if m else ACCENT
-        self.update()
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(8, 8, self.width() - 16, self.height() - 16)
-        p.setPen(QPen(QColor("#232b36"), 9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawArc(r, 0, 360 * 16)
-        if self.secs is not None:
-            frac = max(0.0, min(1.0, self.secs / float(self.total)))
-            col = QColor(self.color)
-            glow = QColor(col)
-            glow.setAlpha(60)
-            p.setPen(QPen(glow, 15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawArc(r, 90 * 16, int(frac * 360 * 16))
-            p.setPen(QPen(col, 9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawArc(r, 90 * 16, int(frac * 360 * 16))
-        p.setPen(QColor(TEXT))
-        p.setFont(QFont("Segoe UI", 21, QFont.Weight.Bold))
-        p.drawText(self.rect().adjusted(0, -8, 0, -8), Qt.AlignmentFlag.AlignCenter, self.text)
-        p.setPen(QColor(DIM))
-        p.setFont(QFont("Segoe UI", 7, QFont.Weight.DemiBold))
-        p.drawText(self.rect().adjusted(0, 30, 0, 30), Qt.AlignmentFlag.AlignCenter, "LEFT")
+        super().setStyleSheet(css + "font-size:38px;font-weight:500;")
 
 
 class GateRow(QWidget):
     """The five entry checks as rounded badges with a tick, cross or dot."""
     LABELS = ["Timing", "Volatility", "Distance", "Signals", "Edge"]
-    STYLE = {"pass": (UP, "✓"), "fail": (DOWN, "✕"), "warn": (WARN, "!"), "wait": ("#3a4452", "•")}
+    STYLE = {"pass": (UP, "✓"), "fail": (DOWN, "✕"), "warn": (WARN, "!"), "wait": (DIM, "·")}
 
     def __init__(self):
         super().__init__()
@@ -720,9 +638,7 @@ class GateRow(QWidget):
             col, icon = self.STYLE.get(st, self.STYLE["wait"])
             on = st != "wait"
             b.setText(f"{icon}  {name}")
-            b.setStyleSheet(f"QLabel {{ color:{col if on else '#6b7686'}; background:{rgba(col, 0.13) if on else '#1a212b'}; "
-                            f"border:1px solid {rgba(col, 0.45) if on else '#252d38'}; border-radius:11px; "
-                            f"padding:4px 6px; font-size:8.5pt; font-weight:700; }}")
+            b.setStyleSheet(f"QLabel {{ color:{col if on else DIM}; font-size:9pt; }}")
 
 
 class StakeBox(QDoubleSpinBox):
@@ -735,10 +651,11 @@ class StakeBox(QDoubleSpinBox):
         self.setSingleStep(5)
         self.setPrefix("$")
         self.setSuffix(" per trade")
+        self.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         self.setKeyboardTracking(False)           # apply when you stop typing / press Enter
         self.setToolTip("How much each paper trade uses (fee included). Changes recalculate all past calls.")
-        self.setStyleSheet(f"QDoubleSpinBox {{ background:{PANEL2}; border:1px solid {LINE}; border-radius:7px; "
-                           f"padding:4px 6px; font-weight:600; min-width:120px; }}")
+        self.setStyleSheet(f"QDoubleSpinBox {{ background:{PANEL2}; border:none; border-radius:7px; "
+                           f"padding:5px 8px; font-weight:600; min-width:96px; }}")
         self.setValue(float(win.settings.get(key) or 10))
         self.valueChanged.connect(self.save)
 
@@ -778,7 +695,7 @@ class Sparkline(QWidget):
         if len(v) < 2:
             p.setPen(QColor(DIM))
             p.setFont(QFont("Segoe UI", 8))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "equity curve appears after the first settled call")
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Your balance chart starts after the first settled call")
             return
         lo, hi = min(v), max(v)
         if hi - lo < 1e-9:
@@ -791,71 +708,221 @@ class Sparkline(QWidget):
         path = QPainterPath(QPointF(X(0), Y(v[0])))
         for i, x in enumerate(v[1:], 1):
             path.lineTo(X(i), Y(x))
-        from PySide6.QtGui import QLinearGradient
-        area = QPainterPath(path)
-        area.lineTo(X(len(v) - 1), r.bottom())
-        area.lineTo(X(0), r.bottom())
-        area.closeSubpath()
-        g = QLinearGradient(0, r.top(), 0, r.bottom())
-        c0, c1 = QColor(col), QColor(col)
-        c0.setAlpha(80)
-        c1.setAlpha(0)
-        g.setColorAt(0, c0)
-        g.setColorAt(1, c1)
-        p.fillPath(area, g)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(col, 2))
         p.drawPath(path)
 
 
-class FiveMSide(QFrame):
-    """5M UP/DOWN card: ask, edge from the 5M model, persistence bar (seconds the edge has held)."""
-    def __init__(self, side):
-        super().__init__()
-        col = UP if side == "UP" else DOWN
-        self.side = side
-        self.setObjectName("side")
-        self.setStyleSheet(f"QFrame#side {{ background:{PANEL2}; border:1px solid {LINE}; "
-                           f"border-top:3px solid {col}; border-radius:10px; }}")
-        v = QVBoxLayout(self)
-        v.setContentsMargins(12, 10, 12, 10)
-        v.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(lbl(side, css="font-size:15px;font-weight:700;"))
-        top.addStretch()
-        self.ask = lbl("ask --", css=f"color:{DIM};")
-        top.addWidget(self.ask)
-        v.addLayout(top)
-        self.edge = lbl("--", css="font-size:22px;font-weight:700;")
-        v.addWidget(self.edge)
-        self.info = lbl("", css=f"color:{DIM};font-size:9.5pt;")
-        v.addWidget(self.info)
-        self.persist = QFrame()
-        self.persist.setFixedHeight(5)
-        v.addWidget(self.persist)
+# Why there is no call, in the same plain words on both tabs: (start of the bot's own reason, text, check)
+REASONS = (
+    ("NO_SPOT", "Waiting for BTC price feeds", None), ("feeds", "Waiting for BTC price feeds", None),
+    ("NO_MARKET", "Waiting for Polymarket to list this round", None), ("no market", "Waiting for Polymarket to list this round", None),
+    ("order book not open", "Waiting for Polymarket to open this round", None),
+    ("NO_STRIKE", "Waiting for the price to beat", None), ("no price to beat", "Waiting for the price to beat", None),
+    ("PTB not", "Waiting for the official price to beat", None),
+    ("NO_ORDER_BOOK", "Waiting for Polymarket prices", 4), ("no order book", "Waiting for Polymarket prices", None),
+    ("Polymarket rate limit", "Polymarket asked us to slow down for a moment", None), ("market ", "Polymarket has paused this market", None),
+    ("INSUFFICIENT", "Gathering price history", 1),
+    ("HIGH_VOL", "Price is too choppy", 1), ("chop", "Price is too choppy", 1), ("ATR", "Price is barely moving", 1),
+    ("TOO_CLOSE", "Too close to the price to beat", 2), ("dead-zone", "Too close to the price to beat", 2),
+    ("SIGNALS", "Signals don't agree yet", 3), ("edge persisting", "Checking that the edge holds", 3),
+    ("PRICE_TOO_HIGH", "Price is outside our range", 4), ("ask ", "Price is outside our range", 4),
+    ("edge ", "Not enough edge at this price", 4), ("no priced side", "Waiting for Polymarket prices", 4),
+    ("thin book", "Not enough for sale at this price", 4), ("spread", "Gap between buy and sell price is too wide", 4),
+    ("no bid", "Gap between buy and sell price is too wide", 4),
+    ("loss-streak", "Pausing after losses in a row", None), ("already called", "Already called this round", None),
+)
 
-    def set(self, s, need_persist):
-        if not s:
-            self.ask.setText("ask --")
-            self.edge.setText("--")
-            self.edge.setStyleSheet("font-size:22px;font-weight:700;")
-            self.info.setText("")
-            self.persist.setStyleSheet("background:#2d3540;border-radius:2px;")
-            return
-        a, e = s.get("ask"), s.get("edge")
-        self.ask.setText(f"ask {fmt(a, '{:.2f}', '--')}")
-        if e is None:
-            self.edge.setText("--")
-            self.edge.setStyleSheet("font-size:22px;font-weight:700;")
-        else:
-            self.edge.setText(f"{'+' if e >= 0 else ''}{e * 100:.1f}pp")
-            self.edge.setStyleSheet(f"font-size:22px;font-weight:700;color:{UP if e > 0 else DOWN};")
-        self.info.setText(f"model {fmt(s.get('p'), '{:.0%}', '--')} · bid {fmt(s.get('bid'), '{:.2f}', '--')} · "
-                          f"fee {fmt(s.get('fee'), '{:.3f}', '--')}")
-        frac = min(1.0, (s.get("persist") or 0) / max(1.0, float(need_persist or 4)))
-        self.persist.setStyleSheet(
-            f"background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {LIVE},stop:{frac:.3f} {LIVE},"
-            f"stop:{min(1, frac + 0.001):.3f} #2d3540,stop:1 #2d3540);border-radius:2px;")
+
+def plain_reason(raw, details=False):
+    text = next((t for k, t, _ in REASONS if raw.startswith(k)), raw.replace("_", " ").lower().capitalize())
+    return f"{text}  ·  {raw}" if details and raw else text
+
+
+def opens_at(emax, sec_left):
+    return f"Calls open at {emax // 60}:{emax % 60:02d} left (in {int(sec_left - emax)}s)"
+
+
+def entry_line(ask, model):
+    return f"Entry {fmt(ask, '${:.2f}')}  ·  model {fmt(model, '{:.0%}')}"
+
+
+def advice(text):
+    col = DOWN if text.upper().startswith(("EXIT", "EARLY EXIT")) else UP
+    text = text.replace("HOLD TO SETTLEMENT", "HOLD to settlement")
+    return f"<span style='color:{col};font-weight:700'>{text}</span>" if text else ""
+
+
+def show_time(card, sec_left, w0, w1, emax, emin):
+    t = lambda ts: datetime.fromtimestamp(ts).strftime("%I:%M %p").lstrip("0")
+    is_open = emin <= sec_left <= emax
+    card.clock.setText(f"{int(sec_left)//60}:{int(sec_left)%60:02d}")
+    card.clock.setStyleSheet("color:" + (LIVE if is_open else (WARN if sec_left <= 60 else ACCENT)) + ";")
+    card.window.setText(f"{t(w0)} – {t(w1)}" + ("  ·  calls open" if is_open else ""))
+
+
+def show_call(card, head, color, sub, extra=""):
+    card.verdict.setText(nice(head))
+    card.verdict.setStyleSheet(f"font-size:34px;font-weight:700;color:{color};")
+    card.sub.setText(sub)
+    card.extra.setText(extra)
+
+
+def hero_card(boxes):
+    """Call on the left, time left on the right, then the odds bar and a few numbers."""
+    card = Card()
+    card.lay.setSpacing(12)
+    top = QHBoxLayout()
+    vr, cl = QVBoxLayout(), QVBoxLayout()
+    vr.setSpacing(4)
+    cl.setSpacing(2)
+    card.verdict = lbl("--", css=f"font-size:34px;font-weight:700;color:{DIM};")
+    card.sub = lbl("", css=f"color:{DIM};", wrap=True)
+    card.extra = lbl("", wrap=True)
+    for w in (card.verdict, card.sub, card.extra):
+        vr.addWidget(w)
+    vr.addStretch()
+    card.clock = Clock()
+    card.window = lbl("", css=f"color:{DIM};font-size:9pt;")
+    card.window.setAlignment(Qt.AlignmentFlag.AlignRight)
+    cl.addWidget(card.clock)
+    cl.addWidget(card.window)
+    cl.addStretch()
+    top.addLayout(vr, 1)
+    top.addLayout(cl)
+    card.lay.addLayout(top)
+    card.pbar = ProbBar()
+    card.lay.addWidget(card.pbar)
+    row = QHBoxLayout()
+    card.pup, card.pdown = lbl("UP --", css=f"color:{DIM};font-size:9pt;"), lbl("DOWN --", css=f"color:{DIM};font-size:9pt;")
+    row.addWidget(card.pup)
+    row.addStretch()
+    row.addWidget(card.pdown)
+    card.lay.addLayout(row)
+    kv = QHBoxLayout()
+    kv.setSpacing(16)
+    for b in boxes:
+        kv.addWidget(b, 1)
+    card.lay.addLayout(kv)
+    card.gates = GateRow()
+    card.lay.addWidget(card.gates)
+    return card
+
+
+def set_odds(card, p):
+    card.pbar.set(p)
+    card.pup.setText(f"UP {p:.0%}" if p is not None else "UP --")
+    card.pdown.setText(f"DOWN {1 - p:.0%}" if p is not None else "DOWN --")
+
+
+def sides_card(a, b):
+    card = Card()
+    row = QHBoxLayout()
+    row.setSpacing(40)
+    row.addWidget(a, 1)
+    row.addWidget(b, 1)
+    card.lay.addLayout(row)
+    return card
+
+
+def calls_table():
+    t = QTableWidget(0, 7)
+    t.setHorizontalHeaderLabels(["Time", "Call", "Price", "Model", "Edge", "Left", "Result"])
+    t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    t.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    t.verticalHeader().hide()
+    t.setShowGrid(False)
+    t.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    t.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+    t.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    t.setMinimumHeight(150)
+    t.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    t.verticalHeader().setDefaultSectionSize(34)
+    return t
+
+
+def empty_calls(t):
+    t.setRowCount(1)
+    it = QTableWidgetItem("No calls yet. A call only comes when every check passes.")
+    it.setForeground(QBrush(QColor(DIM)))
+    t.setItem(0, 0, it)
+    t.setSpan(0, 0, 1, 7)
+
+
+def simple_columns(table, details):
+    """Time, call, price, result; Details adds the model %. History has every column."""
+    for c in (3, 4, 5):                       # model, edge, seconds left
+        table.setColumnHidden(c, c != 3 or not details)
+
+
+def paper_card(page, stake, on_reset, title):
+    """Paper balance. Sets p_bal, p_pnl, ... on `page`; returns the card and its Details-only parts."""
+    card = Card()
+    head = QHBoxLayout()
+    head.addWidget(lbl(title, "cardTitle"))
+    head.addStretch()
+    head.addWidget(stake)
+    card.lay.addLayout(head)
+    page.p_bal, page.p_pnl, page.p_n = StatBox("Balance", 26), StatBox("Profit / loss", 18), StatBox("Won / lost", 18)
+    page.p_roi, page.p_avg, page.p_dd = StatBox("Return", 14), StatBox("Avg win / loss", 14), StatBox("Max drawdown", 14)
+    row = QHBoxLayout()
+    row.setSpacing(16)
+    for b in (page.p_bal, page.p_pnl, page.p_n):
+        row.addWidget(b, 1, Qt.AlignmentFlag.AlignBottom)
+    card.lay.addLayout(row)
+    page.p_spark = Sparkline()
+    card.lay.addWidget(page.p_spark)
+    page.p_open = lbl("", css="font-size:9.5pt;", wrap=True)
+    card.lay.addWidget(page.p_open)
+    more = QWidget()
+    mv = QVBoxLayout(more)
+    mv.setContentsMargins(0, 4, 0, 0)
+    r2 = QHBoxLayout()
+    for b in (page.p_roi, page.p_avg, page.p_dd):
+        r2.addWidget(b, 1)
+    mv.addLayout(r2)
+    r3 = QHBoxLayout()
+    page.p_cfg = lbl("", css=f"color:{DIM};font-size:9pt;")
+    r3.addWidget(page.p_cfg, 1)
+    rb = QPushButton("Reset")
+    rb.setObjectName("solid")
+    rb.setToolTip("Start counting from now with the starting balance")
+    rb.clicked.connect(on_reset)
+    r3.addWidget(rb)
+    mv.addLayout(r3)
+    card.lay.addWidget(more)
+    return card, [more]
+
+
+def log_box():
+    t = QPlainTextEdit()
+    t.setObjectName("log")
+    t.setReadOnly(True)
+    t.setMaximumBlockCount(600)
+    return t
+
+
+def two_columns(page):
+    root = QHBoxLayout(page)
+    root.setContentsMargins(20, 8, 20, 20)
+    root.setSpacing(16)
+    left, right = QVBoxLayout(), QVBoxLayout()
+    for lay, stretch in ((left, 135), (right, 100)):
+        lay.setSpacing(16)
+        root.addLayout(lay, stretch)
+    return left, right
+
+
+class LogDialog(QDialog):
+    """Settings -> App -> Activity log: what each bot has been doing, for troubleshooting."""
+    def __init__(self, parent, logs):
+        super().__init__(parent)
+        self.setWindowTitle(f"{APP_NAME} - Activity log")
+        self.resize(820, 560)
+        tabs = QTabWidget()
+        for name, box in logs:
+            tabs.addTab(box, name)
+        QVBoxLayout(self).addWidget(tabs)
 
 
 class FiveMPanel(QWidget):
@@ -865,175 +932,55 @@ class FiveMPanel(QWidget):
         self.win = win
         self.events_seen = 0.0
         self.calls_sig = None
-        root = QHBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(14)
-        left, right = QVBoxLayout(), QVBoxLayout()
-        left.setSpacing(14)
-        right.setSpacing(14)
-        root.addLayout(left, 135)
-        root.addLayout(right, 100)
+        self.details = False
+        left, right = two_columns(self)
 
-        # status strip
-        bar = Card()
+        # only shown when something needs attention: engine down, update ready, daily stop
+        self.banner = Card()
         bh = QHBoxLayout()
-        self.status = lbl("Connecting to 5M Poly AI…", css=f"color:{DIM};")
+        self.status = lbl("Starting the 5M engine…", css=f"color:{DIM};", wrap=True)
         bh.addWidget(self.status, 1)
-        self.b_start = QPushButton("Start 5M")
+        self.b_start, self.b_ready = QPushButton("Start 5M"), QPushButton("Update 5M")
         self.b_start.clicked.connect(self.start_engine)
-        self.b_update = QPushButton("Update 5M")
-        self.b_update.clicked.connect(self.update_engine)
-        self.b_restart = QPushButton("Restart 5M")
-        self.b_restart.clicked.connect(lambda: self.toast(self.win.five.post("/api/restart")))
-        self.b_open = QPushButton("Full 5M dashboard")
-        self.b_open.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.win.five.base())))
-        for b in (self.b_start, self.b_update, self.b_restart, self.b_open):
+        self.b_ready.clicked.connect(self.update_engine)
+        self.b_ready.hide()
+        for b in (self.b_start, self.b_ready):
+            b.setObjectName("solid")
             bh.addWidget(b)
-        bar.lay.addLayout(bh)
-        left.addWidget(bar)
+        self.banner.lay.addLayout(bh)
+        left.addWidget(self.banner)
 
-        # hero
-        hero = Card()
-        self.hero_card, self.hero_col = hero, None
-        top = QHBoxLayout()
-        top.setSpacing(18)
-        cl = QVBoxLayout()
-        cl.setSpacing(4)
-        self.clock = ClockRing(300)
-        self.win_lbl = lbl("5-minute window", css=f"color:{DIM};font-size:8.5pt;")
-        self.win_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        cl.addWidget(self.clock, 0, Qt.AlignmentFlag.AlignHCenter)
-        cl.addWidget(self.win_lbl)
-        top.addLayout(cl)
-        vr = QVBoxLayout()
-        vr.setSpacing(3)
-        self.verdict = lbl("--", css=f"font-size:26px;font-weight:800;color:{DIM};")
-        self.reason = lbl("", css=f"color:{DIM};", wrap=True)
-        self.plan = lbl("", wrap=True, css="font-size:9.5pt;")
-        vr.addWidget(self.verdict)
-        vr.addWidget(self.reason)
-        vr.addWidget(self.plan)
-        top.addLayout(vr, 1)
-        hero.lay.addLayout(top)
-        self.pbar = ProbBar()
-        hero.lay.addWidget(self.pbar)
-        bl = QHBoxLayout()
-        bl.addWidget(lbl("DOWN", css=f"color:{DIM};font-size:9pt;"))
-        bl.addStretch()
-        self.pup = lbl("P(Up) --", css=f"color:{DIM};font-size:9pt;")
-        bl.addWidget(self.pup)
-        bl.addStretch()
-        bl.addWidget(lbl("UP", css=f"color:{DIM};font-size:9pt;"))
-        hero.lay.addLayout(bl)
-        kv = QHBoxLayout()
-        kv.setSpacing(10)
-        self.t_spot, self.t_ptb = StatBox("BTC (settlement terms)"), StatBox("Price to beat")
-        self.t_dist, self.t_atr = StatBox("Distance"), StatBox("ATR 1-min · crosses")
-        for b in (self.t_spot, self.t_ptb, self.t_dist, self.t_atr):
-            kv.addWidget(b)
-        hero.lay.addLayout(kv)
-        left.addWidget(hero)
+        self.t_spot, self.t_ptb, self.t_dist = StatBox("BTC price"), StatBox("Price to beat"), StatBox("Distance")
+        self.t_sig = StatBox("σ 1-min  ·  Z")
+        self.hero = hero_card((self.t_spot, self.t_ptb, self.t_dist, self.t_sig))
+        left.addWidget(self.hero)
 
-        # sides
-        bc = Card("Polymarket book & edge (5-minute)")
-        sides = QHBoxLayout()
-        sides.setSpacing(12)
-        self.s_up, self.s_down = FiveMSide("UP"), FiveMSide("DOWN")
-        sides.addWidget(self.s_up)
-        sides.addWidget(self.s_down)
-        bc.lay.addLayout(sides)
-        self.rules = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
-        bc.lay.addWidget(self.rules)
+        self.s_up, self.s_down = SideCard("UP"), SideCard("DOWN")
+        bc = sides_card(self.s_up, self.s_down)
         left.addWidget(bc)
 
-        # calls
-        cc = Card("5M calls")
-        self.tbl = QTableWidget(0, 7)
-        self.tbl.setHorizontalHeaderLabels(["TIME", "CALL", "ENTRY", "MODEL", "EDGE", "LEFT", "RESULT"])
-        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.tbl.verticalHeader().hide()
-        self.tbl.setShowGrid(False)
-        self.tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.tbl.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
-        self.tbl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.tbl.verticalHeader().setDefaultSectionSize(32)
-        cc.lay.addWidget(self.tbl)
+        cc = Card()
+        self.chart = PriceChart()
+        cc.lay.addWidget(self.chart)
         left.addWidget(cc, 1)
 
-        # paper trading (5M)
-        pc = Card()
-        ph = QHBoxLayout()
-        ph.addWidget(lbl("5M PAPER TRADING", "cardTitle"))
-        ph.addStretch()
-        self.p_cfg = lbl("", css=f"color:{DIM};font-size:8.5pt;")
-        ph.addWidget(self.p_cfg)
         self.stake = StakeBox(win, "PAPER5_STAKE")
-        ph.addWidget(self.stake)
-        rb = QPushButton("Reset")
-        rb.setToolTip("Start counting 5M paper trades from now")
-        rb.clicked.connect(self.reset_paper)
-        ph.addWidget(rb)
-        pc.lay.addLayout(ph)
-        r1, r2 = QHBoxLayout(), QHBoxLayout()
-        r1.setSpacing(10)
-        r2.setSpacing(10)
-        self.p_bal, self.p_pnl, self.p_roi = StatBox("Balance", 20), StatBox("Profit / loss", 20), StatBox("Return", 20)
-        self.p_n, self.p_avg, self.p_dd = StatBox("Trades  W / L", 14), StatBox("Avg win / loss", 14), StatBox("Max drawdown", 14)
-        for b in (self.p_bal, self.p_pnl, self.p_roi):
-            r1.addWidget(b)
-        for b in (self.p_n, self.p_avg, self.p_dd):
-            r2.addWidget(b)
-        pc.lay.addLayout(r1)
-        pc.lay.addLayout(r2)
-        self.p_spark = Sparkline()
-        pc.lay.addWidget(self.p_spark)
-        self.p_open = lbl("", css="font-size:9.5pt;", wrap=True)
-        pc.lay.addWidget(self.p_open)
+        pc, more = paper_card(self, self.stake, self.reset_paper, "Paper trading")
         right.addWidget(pc)
+        kc = Card("Recent calls")
+        self.tbl = calls_table()
+        kc.lay.addWidget(self.tbl)
+        right.addWidget(kc, 1)
 
-        # session
-        sc = Card("5M session")
-        st = QHBoxLayout()
-        st.setSpacing(18)
-        self.stat = {}
-        for k in ("Day PnL", "W / L", "Session PnL", "Win rate"):
-            col = QVBoxLayout()
-            col.setSpacing(2)
-            col.addWidget(lbl(k.upper(), css="color:#7d8a9c;font-size:7.5pt;font-weight:700;letter-spacing:.8px;"))
-            v = lbl("--", css="font-size:20px;font-weight:700;")
-            col.addWidget(v)
-            st.addLayout(col)
-            self.stat[k] = v
-        st.addStretch()
-        sc.lay.addLayout(st)
-        self.guards = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
-        sc.lay.addWidget(self.guards)
-        right.addWidget(sc)
+        # ---- details column
+        self.log = log_box()                      # shown in Settings -> App -> Activity log
+        self.detail_widgets = [self.t_sig, self.hero.gates, self.s_up.more, self.s_down.more, *more]
 
-        # feeds
-        fc = Card("5M price feeds")
-        fr = QHBoxLayout()
-        fr.setSpacing(8)
-        self.chips = []
-        for _ in range(4):
-            c = Chip()
-            c.set("--", False)
-            fr.addWidget(c)
-            self.chips.append(c)
-        fr.addStretch()
-        fc.lay.addLayout(fr)
-        self.basis = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
-        fc.lay.addWidget(self.basis)
-        right.addWidget(fc)
-
-        # activity
-        ac = Card("5M activity")
-        self.log = QPlainTextEdit()
-        self.log.setObjectName("log")
-        self.log.setReadOnly(True)
-        self.log.setMaximumBlockCount(600)
-        ac.lay.addWidget(self.log)
-        right.addWidget(ac, 1)
+    def set_details(self, on):
+        self.details = on
+        for w in self.detail_widgets:
+            w.setVisible(on)
+        simple_columns(self.tbl, on)
 
     def reset_paper(self):
         if QMessageBox.question(self, APP_NAME, "Reset 5M paper trading to the starting balance and count only "
@@ -1051,10 +998,10 @@ class FiveMPanel(QWidget):
         r = paper5_results(self.win.five.settles(), st, open_call, bid)
         self.last = r
         money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
-        self.p_bal.set(f"${r['balance']:,.2f}", None, 20)
-        self.p_pnl.set(money(r["pnl"]), UP if r["pnl"] >= 0 else DOWN, 20)
-        self.p_roi.set(f"{r['roi']:+.1%}", UP if r["roi"] >= 0 else DOWN, 20)
-        self.p_n.set(f"{r['n']}   {r['wins']} / {r['losses']}", None, 14)
+        self.p_bal.set(f"${r['balance']:,.2f}", None, 26)
+        self.p_pnl.set(money(r["pnl"]), UP if r["pnl"] >= 0 else DOWN, 18)
+        self.p_roi.set(f"{r['roi']:+.1%}", UP if r["roi"] >= 0 else DOWN, 14)
+        self.p_n.set(f"{r['wins']} / {r['losses']}", None, 18)
         aw, al = r["avg_win"], r["avg_loss"]
         self.p_avg.set(f"{money(aw) if aw is not None else '--'} / {money(al) if al is not None else '--'}", None, 14)
         self.p_dd.set(f"-${r['max_dd']:,.2f}" if r["max_dd"] else "$0.00", DOWN if r["max_dd"] else None, 14)
@@ -1068,17 +1015,18 @@ class FiveMPanel(QWidget):
             col = UP if o["unreal"] >= 0 else DOWN
             self.p_open.setText(
                 f"<b>Open:</b> <span style='color:{UP if o['dir'] == 'UP' else DOWN};font-weight:700'>{o['dir']}</span> "
-                f"{o['qty']:.2f} @ {o['ask']:.2f} (cost ${o['cost']:.2f}) · now {o['mark']:.2f} · "
-                f"<span style='color:{col}'>{money(o['unreal'])}</span> · if it wins {money(o['if_win'])}")
+                f"at ${o['ask']:.2f} · now "
+                f"<span style='color:{col}'>{money(o['unreal'])}</span> · {money(o['if_win'])} if it wins")
         elif not self.win.five.settles():
-            self.p_open.setText(f"<span style='color:{DIM}'>No settled 5M calls found in "
-                                f"{os.path.join(self.win.five.folder, 'calls_5m.csv')}</span>")
+            self.p_open.setText(f"<span style='color:{DIM}'>Each call buys ${float(st.get('PAPER5_STAKE') or 0):,.0f} "
+                                "at the ask plus fee. Change it in Settings → 5M.</span>")
         else:
             last = r["trades"][-1] if r["trades"] else None
             self.p_open.setText(f"<span style='color:{DIM}'>Last: {last['dir']} {money(last['pnl'])}</span>" if last
                                 else "")
 
     def toast(self, msg):
+        self.last_toast = msg
         self.log.appendHtml(f"<span style='color:{LIVE}'>» {msg}</span>")
 
     def start_engine(self):
@@ -1108,83 +1056,74 @@ class FiveMPanel(QWidget):
             else:
                 msg = f"Lost contact with the 5M engine {int(age)}s ago - it may be restarting."
             self.status.setText(f"<span style='color:{WARN}'>&#9679;</span> {msg}")
-            self.b_start.setVisible(True)
-            if not s:
-                return
-        else:
-            mode = s.get("mode", "")
-            upd = s.get("update") or {}
-            ready = upd.get("ready")
-            self.status.setText(
-                f"<span style='color:{UP}'>&#9679;</span> 5M Poly AI {s.get('version', '')} running · "
-                f"{'<b style=\"color:' + DOWN + '\">LIVE TRADING</b>' if mode == 'LIVE_TRADE' else 'call only'} · "
-                f"{'update ' + str(ready) + ' ready' if ready else (upd.get('state') or '')}")
-            self.b_start.setVisible(False)
-            self.b_update.setText(f"Update 5M to {ready}" if ready else "Check 5M update")
-        w = live.get("window") or {}
-        off = s.get("clock_offset") or 0.0
-        left = max(0.0, (w.get("end") or 0) - (time.time() + off)) if w.get("end") else None
-        if left is not None:
-            self.clock.setText(f"{int(left)//60}:{int(left)%60:02d}")
-            tmax = (s.get("settings") or {}).get("TAU_MAX", 150)
-            tmin = (s.get("settings") or {}).get("TAU_MIN", 20)
-            self.clock.setStyleSheet("color:" + (LIVE if tmin <= left <= tmax else (WARN if left <= 60 else ACCENT)) + ";")
-            tt = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
-            self.win_lbl.setText(f"{tt(w['start'])} – {tt(w['end'])}" if w.get("start") else "")
-        v = live.get("verdict") or "--"
-        vcol = (UP if "UP" in v else DOWN) if v.startswith("CALLED") else \
-               (LIVE if v.startswith("WATCHING") else (WARN if v in ("NO TRADE", "WAITING FOR DATA") else DIM))
-        self.verdict.setText(v)
-        self.verdict.setStyleSheet(f"font-size:28px;font-weight:800;color:{vcol};")
-        tint = vcol if (v.startswith("CALLED") or v.startswith("WATCHING")) else None
-        if tint != self.hero_col:
-            self.hero_col = tint
-            self.hero_card.setStyleSheet(
-                f"QFrame#card {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {rgba(tint, 0.18)}, "
-                f"stop:0.5 #18202a, stop:1 #141a22); border:1px solid {rgba(tint, 0.5)}; border-radius:14px; }}"
-                if tint else "")
-        self.reason.setText(live.get("reason") or "")
+            self.b_start.show()
+            self.b_ready.hide()
+            self.banner.show()
+            show_call(self.hero, "Starting" if age is None and time.time() - self.win.started_at < 60 else "Offline", DIM, "")
+            return
+        ready = (s.get("update") or {}).get("ready")
+        self.b_start.hide()
+        self.b_ready.setVisible(bool(ready))
+        self.b_ready.setText(f"Update 5M to {ready}")
+        self.status.setText(f"<span style='color:{DOWN}'>&#9679;</span> The 5M bot hit its daily loss stop." if s.get("breaker")
+                            else f"5M update {ready} is ready.")
+        self.banner.setVisible(bool(ready or s.get("breaker")))
+
+        cfg, w, m = s.get("settings") or {}, live.get("window") or {}, live.get("model") or {}
+        emax, emin = int(cfg.get("TAU_MAX", 150)), int(cfg.get("TAU_MIN", 20))
+        left = max(0.0, (w.get("end") or 0) - (time.time() + (s.get("clock_offset") or 0.0)))
+        if w.get("end"):
+            show_time(self.hero, left, w["start"], w["end"], emax, emin)
+
+        # the call, in the same words as the 15-minute tab
         calls = s.get("calls") or []
         cur = calls[0] if calls and calls[0].get("slug") == w.get("slug") else None
-        self.plan.setText(f"<span style='color:{LIVE}'>{cur.get('plan')}</span>" if cur and cur.get("plan") else "")
-        m = live.get("model") or {}
-        pu = m.get("p_up")
-        self.pbar.set(pu)
-        self.pup.setText(f"P(Up) {pu:.0%}" if pu is not None else "P(Up) --")
+        raw = live.get("reason") or ""
+        check = next((g for k, _, g in REASONS if raw.startswith(k)), None)
+        side = (live.get("verdict") or "").split(" ")[-1]
+        if cur:
+            sub = entry_line(cur.get("entry"), cur.get("p"))
+            if self.details:
+                sub += f"  ·  edge {fmt(cur.get('edge'), '{:+.3f}')}  ·  called at T-{cur.get('tau', '?')}s"
+            show_call(self.hero, f"BUY {cur.get('side')}", UP if cur.get("side") == "UP" else DOWN, sub,
+                      advice((cur.get("plan") or "").replace("At T-1:00:", "At 1:00 left:")))
+            gates = ["pass"] * 5
+        elif left > emax:
+            show_call(self.hero, "WAITING", DIM, opens_at(emax, left))
+            gates = ["fail"] + ["wait"] * 4
+        elif left < emin:
+            show_call(self.hero, "NO CALL", DIM, "Call window closed for this round")
+            gates = ["fail"] + ["wait"] * 4
+        else:
+            if raw.startswith("edge persisting") and side in ("UP", "DOWN"):
+                show_call(self.hero, f"HEADS-UP {side}", LIVE, plain_reason(raw, self.details))
+            else:
+                show_call(self.hero, "NO CALL", DIM, plain_reason(raw, self.details))
+            gates = ["pass"] + ["wait"] * 4 if check is not None else ["wait"] * 5
+            if check is not None:
+                gates[check] = "fail"
+                if check == 2:                    # the 5M bot checks choppiness before distance
+                    gates[1] = gates[3] = "pass"
+                elif check == 1:
+                    gates[3] = "pass"
+        self.hero.gates.set(gates)
+
+        # odds, prices, chart
+        set_odds(self.hero, m.get("p_up"))
         spot, ptb = live.get("spot"), w.get("ptb")
+        est = ptb and w.get("ptb_source") not in ("official", "")
         self.t_spot.set(fmt(spot, "{:,.2f}", "--"))
-        self.t_ptb.set(fmt(ptb, "{:,.2f}", "--") + ("" if w.get("ptb_source") in ("official", "") or not ptb else " est."),
-                       WARN if ptb and w.get("ptb_source") not in ("official", "") else None)
+        self.t_ptb.set(fmt(ptb, "{:,.2f}", "--") + ("  est." if est else ""), WARN if est else None)
         d = (spot - ptb) if spot and ptb else None
         self.t_dist.set(fmt(d, "{:+,.2f}", "--"), (UP if d >= 0 else DOWN) if d is not None else None)
-        self.t_atr.set(f"${live.get('atr', 0):,.0f} · {w.get('crosses', 0)}")
+        sg = m.get("sigma1")
+        self.t_sig.set(f"${sg * 60 ** 0.5:,.0f}  ·  {m.get('z') or 0:+.2f}" if sg is not None else "--")
+        t0 = (w.get("start") or 0) - 120
+        self.chart.update_snap({"series": [q for q in list(f.prices) if q[0] >= t0], "w_start": w.get("start"),
+                                "w_end": w.get("end"), "strike": ptb, "eval_max": emax, "eval_min": max(60, emin)})
         sides = live.get("sides") or {}
-        need = (s.get("settings") or {}).get("PERSIST_SECONDS", 4)
-        self.s_up.set(sides.get("UP"), need)
-        self.s_down.set(sides.get("DOWN"), need)
-        cfg = s.get("settings") or {}
-        self.rules.setText(f"Calls need edge ≥ {cfg.get('MIN_EDGE', 0) * 100:.0f}pp held {need}s, price "
-                           f"${cfg.get('PRICE_MIN', 0):.2f}–${cfg.get('PRICE_MAX', 0):.2f}, between "
-                           f"{cfg.get('TAU_MAX', 0)}s and {cfg.get('TAU_MIN', 0)}s left")
-        sess = s.get("session") or {}
-        wv, lv = sess.get("wins", 0), sess.get("losses", 0)
-        money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):.2f}"
-        dp, sp = s.get("day_pnl") or 0.0, sess.get("pnl") or 0.0
-        self.stat["Day PnL"].setText(money(dp))
-        self.stat["Day PnL"].setStyleSheet(f"font-size:18px;font-weight:700;color:{UP if dp >= 0 else DOWN};")
-        self.stat["W / L"].setText(f"{wv} / {lv}")
-        self.stat["Session PnL"].setText(money(sp))
-        self.stat["Session PnL"].setStyleSheet(f"font-size:18px;font-weight:700;color:{UP if sp >= 0 else DOWN};")
-        self.stat["Win rate"].setText(f"{wv / (wv + lv):.1%}" if wv + lv else "--")
-        pm = s.get("pm") or {}
-        self.guards.setText(f"${cfg.get('MAX_RISK_PER_TRADE', 0):.2f}/trade · daily stop "
-                            f"${abs(cfg.get('DAILY_LOSS_LIMIT', 0)):.0f} · losses in a row {s.get('consec_losses', 0)}"
-                            + (" · <b style='color:#f0565b'>daily stop hit</b>" if s.get("breaker") else "")
-                            + (f" · Polymarket limits today {pm.get('blocks_today')}" if pm.get("blocks_today") else ""))
-        for chip, fd in zip(self.chips, live.get("feeds") or []):
-            chip.set(f"{fd.get('name', '').capitalize()} {fmt(fd.get('mid'), '{:,.2f}', '--')}", fd.get("healthy"))
-        self.basis.setText(f"Basis {live.get('basis_src', '')} {fmt(live.get('basis'), '{:+.2f}', '')} · "
-                           f"feeds {live.get('feed_status', '')}")
+        for box, x in ((self.s_up, sides.get("UP") or {}), (self.s_down, sides.get("DOWN") or {})):
+            box.set(x.get("ask"), x.get("bid"), x.get("p"), x.get("fee"))
         self.fill_calls(calls)
         self.fill_log(s.get("events") or [])
         try:
@@ -1197,14 +1136,14 @@ class FiveMPanel(QWidget):
         if sig == self.calls_sig:
             return
         self.calls_sig = sig
+        self.tbl.clearSpans()
         self.tbl.setRowCount(len(calls[:20]))
         for i, c in enumerate(calls[:20]):
             res = c.get("status") or ""
-            pnl = c.get("pnl")
             vals = [datetime.fromtimestamp(c.get("t", 0)).strftime("%I:%M %p").lstrip("0"), c.get("side", ""),
-                    fmt(c.get("entry"), "{:.2f}", "--"), fmt(c.get("p"), "{:.0%}", "--"),
+                    fmt(c.get("entry"), "${:.2f}", "--"), fmt(c.get("p"), "{:.0%}", "--"),
                     fmt(c.get("edge"), "{:+.3f}", "--"), f"T-{c.get('tau', '')}s",
-                    res + (f" {pnl:+.2f}" if isinstance(pnl, (int, float)) else "")]
+                    "Open" if res == "called" else res]
             for j, val in enumerate(vals):
                 self.tbl.removeCellWidget(i, j)
                 if j == 1:
@@ -1215,9 +1154,12 @@ class FiveMPanel(QWidget):
                     win_ = res.startswith("WIN")
                     loss_ = res.startswith("LOSS")
                     rc = UP if win_ else (DOWN if loss_ else LIVE)
-                    self.tbl.setCellWidget(i, j, pill(str(val).upper(), rc, filled=win_ or loss_))
+                    self.tbl.setCellWidget(i, j, pill(nice(val), rc))
                 else:
                     self.tbl.setItem(i, j, QTableWidgetItem(str(val)))
+
+        if not calls:
+            empty_calls(self.tbl)
 
     def fill_log(self, events):
         import html as _html
@@ -1376,12 +1318,27 @@ class SettingsDialog(QDialog):
                 copyb = QPushButton("Copy link")
                 copyb.clicked.connect(lambda: QApplication.clipboard().setText(links[0][1]) if links else None)
                 form.addRow(copyb)
+            if tab == "5M" and self.parent():
+                panel = self.parent().five_panel
+                row = QHBoxLayout()
+                for text, fn in (("Check for 5M update", panel.update_engine),
+                                 ("Restart 5M", lambda: panel.toast(panel.win.five.post("/api/restart"))),
+                                 ("Full 5M dashboard", lambda: QDesktopServices.openUrl(QUrl(panel.win.five.base())))):
+                    b = QPushButton(text)
+                    b.clicked.connect(lambda _=False, f=fn: self.run_5m(panel, f))
+                    row.addWidget(b)
+                form.addRow(row)
+                self.note5 = lbl("", "dim", wrap=True)
+                form.addRow(self.note5)
             if tab == "App":
                 info = QLabel(f"Version {APP_VERSION} (engine {eng.BOT_VERSION})<br>"
                               f"Data folder: {DATA_DIR}")
                 info.setObjectName("dim")
                 info.setWordWrap(True)
                 form.addRow(info)
+                logb = QPushButton("Activity log")
+                logb.clicked.connect(self.show_log)
+                form.addRow(logb)
                 openf = QPushButton("Open data folder")
                 openf.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA_DIR))))
                 form.addRow(openf)
@@ -1406,6 +1363,16 @@ class SettingsDialog(QDialog):
         bb.accepted.connect(self.accept_if_valid)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+    def show_log(self):
+        win = self.parent()
+        if win:
+            win.log_dialog.exec()
+
+    def run_5m(self, panel, action):
+        panel.last_toast = ""
+        action()
+        self.note5.setText(panel.last_toast)
 
     def values(self) -> dict:
         out = {}
@@ -1472,20 +1439,27 @@ class SettingsDialog(QDialog):
 class HistoryDialog(QDialog):
     COLS = ["timestamp", "decision", "direction", "strike", "spot_at_call", "seconds_left",
             "model_prob", "ask_price", "net_edge", "actual_outcome", "result", "paper_pnl", "skip_reason"]
+    COLS5 = {"timestamp": "ts_utc", "direction": "side", "model_prob": "p_model", "ask_price": "entry_ask",
+             "actual_outcome": "outcome", "result": "win", "paper_pnl": "pnl"}
 
-    def __init__(self, parent):
+    def __init__(self, parent, five=None):
         super().__init__(parent)
-        self.setWindowTitle(f"{APP_NAME} - Round history")
+        self.five = five                          # the 5M connection, when opened from the 5-minute tab
+        if five:
+            self.COLS = [c for c in self.COLS if c in self.COLS5]
+        self.setWindowTitle(f"{APP_NAME} - {'5' if five else '15'}-minute history")
         self.resize(1100, 560)
         lay = QVBoxLayout(self)
         self.only_calls = QCheckBox("Show calls only")
         self.only_calls.setChecked(True)
         self.only_calls.toggled.connect(self.fill)
+        self.only_calls.setVisible(not five)      # the 5M log lists settled calls only
         top = QHBoxLayout()
         top.addWidget(self.only_calls)
         top.addStretch()
         openb = QPushButton("Open CSV")
-        openb.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(eng.CSV_PATH)))
+        openb.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(
+            os.path.join(five.folder, "calls_5m.csv") if five else eng.CSV_PATH)))
         top.addWidget(openb)
         lay.addLayout(top)
         self.table = QTableWidget(0, len(self.COLS))
@@ -1497,7 +1471,11 @@ class HistoryDialog(QDialog):
         self.fill()
 
     def fill(self):
-        rows = [r for r in reversed(list(eng.HISTORY))
+        hist = list(eng.HISTORY)
+        if self.five:
+            hist = [{**{k: q.get(v, "") for k, v in self.COLS5.items()},
+                     "result": "WIN" if str(q.get("win")) == "1" else "LOSS"} for q in self.five.settles()[-500:]]
+        rows = [r for r in reversed(hist)
                 if not self.only_calls.isChecked() or r.get("direction")]
         self.table.setRowCount(len(rows))
         for i, r in enumerate(rows):
@@ -1558,7 +1536,7 @@ class MainWindow(QMainWindow):
         self.settings = read_settings()
         self.setWindowTitle(f"{APP_NAME}  v{APP_VERSION}")
         self.setWindowIcon(make_icon())
-        self.resize(1500, 960)
+        self.resize(1180, 860)
         self.quitting = False
         self.started_at = time.time()
         self.events_seen = ""
@@ -1577,11 +1555,16 @@ class MainWindow(QMainWindow):
         hdr = QFrame()
         hdr.setObjectName("header")
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(16, 10, 16, 10)
-        hl.setSpacing(12)
-        hl.addWidget(lbl(f"<span style='color:{ACCENT}'>15M + 5M</span> Poly AI",
-                         css="font-size:17px;font-weight:700;letter-spacing:.3px;"))
-        hl.addWidget(lbl(f"v{APP_VERSION}", css=f"color:{DIM};font-size:9pt;"))
+        hl.setContentsMargins(20, 14, 20, 8)
+        hl.setSpacing(6)
+        self.tab_btns = []
+        for i, name in enumerate(("15 min", "5 min")):
+            b = QPushButton(name)
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=i: self.show_tab(k))
+            hl.addWidget(b)
+            self.tab_btns.append(b)
+        hl.addSpacing(8)
         self.mode_lbl = lbl("CALL ONLY")
         hl.addWidget(self.mode_lbl)
         hl.addStretch()
@@ -1591,212 +1574,58 @@ class MainWindow(QMainWindow):
         self.update_btn.setObjectName("update")
         self.update_btn.clicked.connect(self.on_update_button)
         hl.addWidget(self.update_btn)
+        self.details_btn = QPushButton("Details")
+        self.details_btn.setCheckable(True)
+        self.details_btn.setToolTip("Show or hide the entry checks and extra numbers")
+        self.details_btn.clicked.connect(self.on_details)
+        hl.addWidget(self.details_btn)
         for text, fn in (("History", self.open_history), ("Settings", self.open_settings)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             hl.addWidget(b)
         outer.addWidget(hdr)
 
-        # ---- tabs: 15-minute (this app's engine) and 5-minute (5M Poly AI)
         from PySide6.QtWidgets import QStackedWidget
-        tabbar = QFrame()
-        tabbar.setStyleSheet(f"background:{BG};")
-        tb = QHBoxLayout(tabbar)
-        tb.setContentsMargins(16, 10, 16, 0)
-        tb.setSpacing(8)
-        self.tab_btns = []
-        for i, name in enumerate(("15-MINUTE", "5-MINUTE")):
-            b = QPushButton(name)
-            b.setCheckable(True)
-            b.clicked.connect(lambda _=False, k=i: self.show_tab(k))
-            tb.addWidget(b)
-            self.tab_btns.append(b)
-        tb.addStretch()
-        outer.addWidget(tabbar)
         self.stack = QStackedWidget()
         outer.addWidget(self.stack, 1)
         page15 = QWidget()
         self.stack.addWidget(page15)
-        main = QHBoxLayout(page15)
-        main.setContentsMargins(16, 14, 16, 14)
-        main.setSpacing(14)
-        left = QVBoxLayout()
-        left.setSpacing(14)
-        right = QVBoxLayout()
-        right.setSpacing(14)
-        main.addLayout(left, 135)
-        main.addLayout(right, 100)
+        left, right = two_columns(page15)
 
-        # ---- hero
-        hero = Card()
-        self.hero_card = hero
-        self.hero_col = None
-        top = QHBoxLayout()
-        top.setSpacing(18)
-        cl = QVBoxLayout()
-        cl.setSpacing(4)
-        self.count_lbl = ClockRing(900)
-        self.round_lbl = lbl("window", css=f"color:{DIM};font-size:8.5pt;")
-        self.round_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        cl.addWidget(self.count_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
-        cl.addWidget(self.round_lbl)
-        top.addLayout(cl)
-        vr = QVBoxLayout()
-        vr.setSpacing(3)
-        self.call_big = lbl("STARTING", css=f"font-size:26px;font-weight:800;letter-spacing:.5px;color:{DIM};")
-        self.call_sub = lbl("", css=f"color:{DIM};", wrap=True)
-        self.advisor_lbl = lbl("", wrap=True)
-        vr.addWidget(self.call_big)
-        vr.addWidget(self.call_sub)
-        vr.addWidget(self.advisor_lbl)
-        top.addLayout(vr, 1)
-        hero.lay.addLayout(top)
-        self.pbar = ProbBar()
-        hero.lay.addWidget(self.pbar)
-        bl = QHBoxLayout()
-        bl.addWidget(lbl("DOWN", css=f"color:{DIM};font-size:9pt;"))
-        bl.addStretch()
-        self.pup_lbl = lbl("P(Up) --", css=f"color:{DIM};font-size:9pt;")
-        bl.addWidget(self.pup_lbl)
-        bl.addStretch()
-        bl.addWidget(lbl("UP", css=f"color:{DIM};font-size:9pt;"))
-        hero.lay.addLayout(bl)
-        kv = QHBoxLayout()
-        kv.setSpacing(10)
-        self.box_spot = StatBox("BTC (settlement terms)")
-        self.box_ptb = StatBox("Price to beat")
-        self.box_dist = StatBox("Distance")
+        # ---- the call
+        self.box_spot, self.box_ptb, self.box_dist = StatBox("BTC price"), StatBox("Price to beat"), StatBox("Distance")
         self.box_sig = StatBox("σ 1-min  ·  Z")
-        for b in (self.box_spot, self.box_ptb, self.box_dist, self.box_sig):
-            kv.addWidget(b)
-        hero.lay.addLayout(kv)
-        self.gates = GateRow()
-        hero.lay.addWidget(self.gates)
-        self.slug_lbl = lbl("searching for market…", css=f"color:{DIM};font-size:8.5pt;")
-        hero.lay.addWidget(self.slug_lbl)
+        hero = hero_card((self.box_spot, self.box_ptb, self.box_dist, self.box_sig))
+        self.hero = hero
+        self.count_lbl, self.round_lbl, self.call_big, self.call_sub, self.advisor_lbl = \
+            hero.clock, hero.window, hero.verdict, hero.sub, hero.extra
+        self.call_big.setText("Starting")
+        self.gates = hero.gates
         left.addWidget(hero)
 
-        # ---- book & edge
-        bc = Card("Polymarket book & edge")
-        sides = QHBoxLayout()
-        sides.setSpacing(12)
+        # ---- prices
         self.side_up, self.side_down = SideCard("UP"), SideCard("DOWN")
-        sides.addWidget(self.side_up)
-        sides.addWidget(self.side_down)
-        bc.lay.addLayout(sides)
-        self.book_lbl = lbl("", css=f"color:{DIM};font-size:9pt;")
-        bc.lay.addWidget(self.book_lbl)
+        bc = sides_card(self.side_up, self.side_down)
         left.addWidget(bc)
 
         # ---- chart
-        cc = Card("BTC vs price to beat")
+        cc = Card()
         self.chart = PriceChart()
         cc.lay.addWidget(self.chart)
         left.addWidget(cc, 1)
 
-        # ---- calls
-        calls = Card("Calls")
-        self.calls_tbl = QTableWidget(0, 7)
-        self.calls_tbl.setHorizontalHeaderLabels(["TIME", "CALL", "ENTRY", "MODEL", "EDGE", "LEFT", "RESULT"])
-        self.calls_tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.calls_tbl.verticalHeader().hide()
-        self.calls_tbl.setShowGrid(False)
-        self.calls_tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.calls_tbl.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
-        self.calls_tbl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.calls_tbl.setMinimumHeight(150)
-        self.calls_tbl.verticalHeader().setDefaultSectionSize(32)
+        # ---- paper trading, calls
+        self.stake = StakeBox(self, "PAPER_STAKE")
+        pc, more = paper_card(self, self.stake, self.reset_paper, "Paper trading")
+        right.addWidget(pc)
+        calls = Card("Recent calls")
+        self.calls_tbl = calls_table()
         calls.lay.addWidget(self.calls_tbl)
-        left.addWidget(calls, 1)
+        right.addWidget(calls, 1)
         self.calls_sig = None
 
-        # ---- paper trading
-        pc = Card()
-        ph = QHBoxLayout()
-        ph.addWidget(lbl("PAPER TRADING", "cardTitle"))
-        ph.addStretch()
-        self.paper_cfg = lbl("", css=f"color:{DIM};font-size:8.5pt;")
-        ph.addWidget(self.paper_cfg)
-        self.stake = StakeBox(self, "PAPER_STAKE")
-        ph.addWidget(self.stake)
-        rb = QPushButton("Reset")
-        rb.setToolTip("Start counting from now with the starting balance")
-        rb.clicked.connect(self.reset_paper)
-        ph.addWidget(rb)
-        pc.lay.addLayout(ph)
-        prow = QHBoxLayout()
-        prow.setSpacing(10)
-        self.p_bal = StatBox("Balance", big=20)
-        self.p_pnl = StatBox("Profit / loss", big=20)
-        self.p_roi = StatBox("Return", big=20)
-        for b in (self.p_bal, self.p_pnl, self.p_roi):
-            prow.addWidget(b)
-        pc.lay.addLayout(prow)
-        prow2 = QHBoxLayout()
-        prow2.setSpacing(10)
-        self.p_n = StatBox("Trades  W / L", big=14)
-        self.p_avg = StatBox("Avg win / loss", big=14)
-        self.p_dd = StatBox("Max drawdown", big=14)
-        for b in (self.p_n, self.p_avg, self.p_dd):
-            prow2.addWidget(b)
-        pc.lay.addLayout(prow2)
-        self.p_spark = Sparkline()
-        pc.lay.addWidget(self.p_spark)
-        self.p_open = lbl("", css="font-size:9.5pt;", wrap=True)
-        pc.lay.addWidget(self.p_open)
-        right.addWidget(pc)
-
-        # ---- today
-        today = Card("Today")
-        st = QHBoxLayout()
-        st.setSpacing(18)
-        self.stat = {}
-        for k in ("Day PnL", "W / L", "Total PnL", "Win rate"):
-            col = QVBoxLayout()
-            col.setSpacing(2)
-            col.addWidget(lbl(k.upper(), css="color:#7d8a9c;font-size:7.5pt;font-weight:700;letter-spacing:.8px;"))
-            v = lbl("--", css="font-size:20px;font-weight:700;")
-            col.addWidget(v)
-            st.addLayout(col)
-            self.stat[k] = v
-        st.addStretch()
-        today.lay.addLayout(st)
-        self.guards_lbl = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
-        today.lay.addWidget(self.guards_lbl)
-        right.addWidget(today)
-
-        # ---- feeds & drivers
-        fc = Card("Price feeds")
-        fr = QHBoxLayout()
-        fr.setSpacing(8)
-        self.chips = []
-        for _ in range(3):
-            c = Chip()
-            c.set("--", False)
-            fr.addWidget(c)
-            self.chips.append(c)
-        fr.addStretch()
-        fc.lay.addLayout(fr)
-        self.basis_lbl = lbl("", css=f"color:{DIM};font-size:9pt;")
-        fc.lay.addWidget(self.basis_lbl)
-        dr = QHBoxLayout()
-        dr.setSpacing(8)
-        self.drv = {}
-        for k in ("Momentum 60s", "EMA 9/21", "PM imbalance", "Strike crosses", "Signals"):
-            b = StatBox(k, big=14)
-            dr.addWidget(b)
-            self.drv[k] = b
-        fc.lay.addLayout(dr)
-        right.addWidget(fc)
-
-        # ---- activity
-        ac = Card("Activity")
-        self.events = QPlainTextEdit()
-        self.events.setObjectName("log")
-        self.events.setReadOnly(True)
-        self.events.setMaximumBlockCount(600)
-        ac.lay.addWidget(self.events)
-        right.addWidget(ac, 1)
+        self.events = log_box()                   # shown in Settings -> App -> Activity log
+        self.detail_widgets = [self.box_sig, self.gates, self.side_up.more, self.side_down.more, *more]
 
         # ---- 5M Poly AI tab
         if IS_MAC and self.settings.get("FIVE_M_DIR") and not os.path.isabs(self.settings["FIVE_M_DIR"]):
@@ -1808,7 +1637,9 @@ class MainWindow(QMainWindow):
         self.five_autostarted = 0.0
         if self.settings.get("FIVE_M_ENABLED", True):
             self.five.start()
+        self.log_dialog = LogDialog(self, (("15 min", self.events), ("5 min", self.five_panel.log)))
         self.show_tab(0)
+        self.set_details(bool(self.settings.get("SHOW_DETAILS")))
 
         # ---- tray
         self.tray = None
@@ -1867,6 +1698,24 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.refresh)
         self.timer.start(500)
 
+    # ---------- simple / detailed view ----------
+    def set_details(self, on):
+        self.details = on
+        self.details_btn.setChecked(on)
+        for w in self.detail_widgets:
+            w.setVisible(on)
+        simple_columns(self.calls_tbl, on)
+        self.five_panel.set_details(on)
+        self.update_btn.setVisible(on or bool(self.update_info))
+
+    def on_details(self, on):
+        self.set_details(on)
+        self.settings["SHOW_DETAILS"] = on
+        try:
+            write_settings(self.settings)
+        except OSError as e:
+            log_error(f"details save: {e}")
+
     # ---------- refresh ----------
     def refresh(self):
         now = time.time()
@@ -1875,8 +1724,13 @@ class MainWindow(QMainWindow):
             self.five_tick()
             if self.stack.currentIndex() == 1:
                 self.five_panel.refresh()
-            fv = ((self.five.state or {}).get("live") or {}).get("verdict", "") if self.five.ok else "offline"
-            f5c = (UP if "UP" in fv else DOWN) if fv.startswith("CALLED") else (LIVE if fv.startswith("WATCH") else DIM)
+            fl = (self.five.state or {}).get("live") or {}
+            fv, f5c = "offline" if not self.five.ok else "", DIM
+            if self.five.ok and str(fl.get("verdict", "")).startswith("CALLED"):
+                fv = "BUY " + fl["verdict"].split(" ")[-1]
+                f5c = UP if fv.endswith("UP") else DOWN
+            elif self.five.ok and str(fl.get("reason", "")).startswith("edge persisting"):
+                fv, f5c = "HEADS-UP", LIVE
             s0 = eng.SNAPSHOT or {}
             v15 = (f"{'STRONG' if s0.get('call_kind') == 'STRONG' else 'HIGH-PROB'} {s0['call_dir']}"
                    if s0.get("call_dir") else ("HEADS-UP" if s0.get("headsup") else ""))
@@ -1886,14 +1740,16 @@ class MainWindow(QMainWindow):
             log_error(f"5M tab: {exc}")
         s = eng.SNAPSHOT
         live = bool(s.get("live")) if s else False
-        if live:
-            self.mode_lbl.setText("LIVE")
+        live5 = self.five.ok and (self.five.state or {}).get("mode") == "LIVE_TRADE"
+        any_live = live or live5
+        if any_live:
+            self.mode_lbl.setText("LIVE" if live and live5 else ("15 min LIVE" if live else "5 min LIVE"))
             self.mode_lbl.setStyleSheet("color:#fff;background:#8b1d22;border:1px solid #c53030;"
                                         "border-radius:11px;padding:3px 9px;font-size:9pt;font-weight:600;")
         else:
-            self.mode_lbl.setText("CALL ONLY")
-            self.mode_lbl.setStyleSheet(f"color:{LIVE};border:1px solid #1f4a7a;border-radius:11px;"
-                                        "padding:3px 9px;font-size:9pt;font-weight:600;")
+            self.mode_lbl.setText("Call only")
+            self.mode_lbl.setStyleSheet(f"color:{DIM};font-size:9pt;")
+        self.mode_lbl.setVisible(any_live or self.details)
         t = lambda ts: datetime.fromtimestamp(ts).strftime("%I:%M %p").lstrip("0")
         if not s:
             w0, w1 = eng.window_bounds(now)
@@ -1901,69 +1757,49 @@ class MainWindow(QMainWindow):
             self.count_lbl.setText(f"{int(sec_left)//60}:{int(sec_left)%60:02d}")
             self.round_lbl.setText(f"{t(w0)} – {t(w1)}")
             waited = int(now - self.started_at)
-            self.call_big.setText("STARTING")
+            self.call_big.setText("Starting")
             self.call_sub.setText(f"Connecting to price feeds and Polymarket… ({waited}s)"
-                                  + ("  Taking longer than usual - see Activity." if waited > 20 else ""))
+                                  + ("  Taking longer than usual: see Settings → App → Activity log." if waited > 20 else ""))
             return
         sec_left = max(0, s["w_end"] - now)
         emax, emin = s.get("eval_max", 240), s.get("eval_min", 65)
-        in_eval = emin <= sec_left <= emax
-        self.count_lbl.setText(f"{int(sec_left)//60}:{int(sec_left)%60:02d}")
-        self.count_lbl.setStyleSheet("color:" + (LIVE if in_eval else (WARN if sec_left <= 60 else ACCENT)) + ";")
-        self.round_lbl.setText(f"{t(s['w_start'])} – {t(s['w_end'])}"
-                               + ("\ncalls open" if in_eval else ""))
-        self.slug_lbl.setText(s.get("slug") or "searching for market…")
+        show_time(self.hero, sec_left, s["w_start"], s["w_end"], emax, emin)
 
         # verdict
         cd, kind, call = s.get("call_dir"), s.get("call_kind"), s.get("call") or {}
         if cd:
             col = (UP if cd == "UP" else DOWN) if kind == "STRONG" else WARN
             head = f"{'STRONG BUY' if kind == 'STRONG' else 'HIGH-PROB'} {cd}"
-            sub = (f"Entry {fmt(call.get('ask_price'), '{:.2f}')}  ·  model {fmt(call.get('model_prob'), '{:.1%}')}"
-                   f"  ·  edge {fmt(call.get('net_edge'), '{:+.3f}')}  ·  called at T-{call.get('seconds_left', '?')}s")
+            sub = entry_line(call.get("ask_price"), call.get("model_prob"))
+            if self.details:
+                sub += (f"  ·  edge {fmt(call.get('net_edge'), '{:+.3f}')}"
+                        f"  ·  called at T-{call.get('seconds_left', '?')}s")
             if kind != "STRONG":
-                sub += "<br>Market already priced in: maker (resting bid) only, no taker edge."
-            adv = s.get("advisor") or ""
-            acol = DOWN if adv.startswith("EXIT") else UP
-            self.advisor_lbl.setText(f"<span style='color:{acol};font-weight:700'>{adv}</span>" if adv else "")
+                sub += "<br>Already priced in: only worth it with a resting bid below the ask."
+            extra = advice(s.get("advisor") or "")
         else:
-            reason = s.get("skip_reason") or ""
+            reason, extra = s.get("skip_reason") or "", ""
             col, head = DIM, ("NO CALL" if s.get("state") == "SKIP" else "WAITING")
             if reason == "OUTSIDE_TIMING_WINDOW" and sec_left > emax:
-                head, sub = "WAITING", f"Calls open at {emax//60}:{emax%60:02d} left (in {int(sec_left - emax)}s)"
+                head, sub = "WAITING", opens_at(emax, sec_left)
             elif reason == "OUTSIDE_TIMING_WINDOW":
                 head, sub = "NO CALL", "Call window closed for this round"
             else:
-                sub = reason.replace("_", " ").lower().capitalize() if reason else ""
-                if head == "NO CALL":
-                    col = WARN
+                sub = plain_reason(reason, self.details)
             hu = s.get("headsup") or ""
             if hu:
                 head, col, sub = f"HEADS-UP {hu.split()[0]}", LIVE, hu
-            self.advisor_lbl.setText("")
         stale = now - (s.get("ts") or now)
         if stale > 10:
             sub = (f"<span style='color:{DOWN};font-weight:700'>Engine not responding "
-                   f"(last update {int(stale)}s ago) - see Activity / app_errors.log</span><br>") + sub
-        self.call_big.setText(head)
-        self.call_big.setStyleSheet(f"font-size:28px;font-weight:800;letter-spacing:.5px;color:{col};")
-        tint = col if (cd or (s.get("headsup") and not cd)) else None
-        if tint != self.hero_col:
-            self.hero_col = tint
-            if tint:
-                self.hero_card.setStyleSheet(
-                    f"QFrame#card {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {rgba(tint, 0.20)}, "
-                    f"stop:0.5 #18202a, stop:1 #141a22); border:1px solid {rgba(tint, 0.55)}; border-radius:14px; }}")
-            else:
-                self.hero_card.setStyleSheet("")
-        self.call_sub.setText(sub)
+                   f"(last update {int(stale)}s ago). See Settings → App → Activity log.</span><br>") + sub
+        show_call(self.hero, head, col, sub, extra)
         self.gates.set(s.get("gates") or ["wait"] * 5)
 
         # probability bar + tiles
         z = s.get("z")
         p_up = eng.phi(z) if z is not None else None
-        self.pbar.set(p_up)
-        self.pup_lbl.setText(f"P(Up) {p_up:.0%}" if p_up is not None else "P(Up) --")
+        set_odds(self.hero, p_up)
         strike, spot = s.get("strike"), s.get("spot")
         self.box_spot.set(fmt(spot, "{:,.2f}", "--"))
         stype = s.get("strike_type") or ""
@@ -1982,48 +1818,6 @@ class MainWindow(QMainWindow):
         self.side_down.set(round(1 - bid, 4) if bid is not None else None,
                            round(1 - ask, 4) if ask is not None else None,
                            (1 - p_up) if p_up is not None else None)
-        if s.get("book_live"):
-            feed = f"<span style='color:{UP}'>&#9679;</span> live order book (instant)"
-        elif bk:
-            age = bk.get("age")
-            feed = f"<span style='color:{WARN}'>&#9679;</span> order book polled" + (f" {age:.0f}s ago" if age is not None else "")
-        else:
-            feed = "no order book yet"
-        spread = bk.get("spread")
-        self.book_lbl.setText(f"{feed}  ·  spread {fmt(spread, '{:.2f}', '--')}  ·  "
-                              f"{(bk.get('state') or '').replace('MARKET_STATE_', '').lower()}")
-
-        # today
-        wr, pp, dp = s.get("win_rate"), s.get("paper_pnl", 0.0), s.get("day_pnl", 0.0)
-        money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):.2f}"
-        self.stat["Day PnL"].setText(money(dp))
-        self.stat["Day PnL"].setStyleSheet(f"font-size:18px;font-weight:700;color:{UP if dp >= 0 else DOWN};")
-        self.stat["W / L"].setText(f"{s.get('wins', 0)} / {s.get('losses', 0)}")
-        self.stat["Total PnL"].setText(money(pp))
-        self.stat["Total PnL"].setStyleSheet(f"font-size:18px;font-weight:700;color:{UP if pp >= 0 else DOWN};")
-        self.stat["Win rate"].setText(fmt(wr, "{:.1%}", "--"))
-        self.guards_lbl.setText(
-            f"Mode: {'LIVE trading' if live else 'call only (no orders)'}  ·  needs model ≥ "
-            f"{s.get('min_p', 0.78):.0%}, price ≤ ${eng.MAX_ENTRY_PRICE:.2f}, edge ≥ "
-            f"{s.get('min_edge', 0.04) * 100:.0f}pp for STRONG  ·  "
-            f"API key: {'found' if s.get('authed') else 'not set'}")
-
-        # feeds + drivers
-        for chip, f in zip(self.chips, s.get("feed_list") or []):
-            chip.set(f"{f['name']} {fmt(f.get('price'), '{:,.2f}', '--')}", f.get("healthy"))
-        prices = [f["price"] for f in (s.get("feed_list") or []) if f.get("healthy") and f.get("price")]
-        if len(prices) >= 2:
-            self.basis_lbl.setText(f"Median of {len(prices)} exchanges stands in for CF Benchmarks BRTI  ·  "
-                                   f"spread between exchanges ${max(prices) - min(prices):,.2f}")
-        d = s.get("drivers") or {}
-        mom, emad, imb, cr = d.get("mom"), d.get("ema"), d.get("imb"), d.get("crosses")
-        self.drv["Momentum 60s"].set(fmt(mom, "{:+,.0f}", "--"), (UP if mom >= 0 else DOWN) if mom is not None else None, 14)
-        self.drv["EMA 9/21"].set(fmt(emad, "{:+,.1f}", "--"), (UP if emad >= 0 else DOWN) if emad is not None else None, 14)
-        self.drv["PM imbalance"].set(fmt(imb, "{:+.2f}", "--"), (UP if imb >= 0 else DOWN) if imb is not None else None, 14)
-        self.drv["Strike crosses"].set(str(cr) if cr is not None else "--",
-                                       (DOWN if cr > 4 else None) if cr is not None else None, 14)
-        self.drv["Signals"].set((s.get("signals") or "--").split(" ")[-1].strip("()") or "--", None, 14)
-
         self.refresh_calls(s)
         self.refresh_paper(s)
         try:
@@ -2049,10 +1843,10 @@ class MainWindow(QMainWindow):
         r = paper_results(list(eng.HISTORY), st, open_call, open_bid)
         self.last_paper = r
         money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
-        self.p_bal.set(f"${r['balance']:,.2f}", None, 20)
-        self.p_pnl.set(money(r["pnl"]), UP if r["pnl"] >= 0 else DOWN, 20)
-        self.p_roi.set(f"{r['roi']:+.1%}", UP if r["roi"] >= 0 else DOWN, 20)
-        self.p_n.set(f"{r['n']}   {r['wins']} / {r['losses']}", None, 14)
+        self.p_bal.set(f"${r['balance']:,.2f}", None, 26)
+        self.p_pnl.set(money(r["pnl"]), UP if r["pnl"] >= 0 else DOWN, 18)
+        self.p_roi.set(f"{r['roi']:+.1%}", UP if r["roi"] >= 0 else DOWN, 14)
+        self.p_n.set(f"{r['wins']} / {r['losses']}", None, 18)
         aw, al = r["avg_win"], r["avg_loss"]
         self.p_avg.set(f"{money(aw) if aw is not None else '--'} / {money(al) if al is not None else '--'}", None, 14)
         self.p_dd.set(f"-${r['max_dd']:,.2f}" if r["max_dd"] else "$0.00", DOWN if r["max_dd"] else None, 14)
@@ -2060,7 +1854,7 @@ class MainWindow(QMainWindow):
         since = st.get("PAPER_START")
         self.stake.sync()
         cap = f"≤${eng.MAX_ENTRY_PRICE:.2f} · " if eng.MAX_ENTRY_PRICE < 0.985 else ""
-        self.paper_cfg.setText(f"{cap}{st.get('PAPER_TAKE')} · "
+        self.p_cfg.setText(f"{cap}{st.get('PAPER_TAKE')} · "
                                f"{'exit on advice' if str(st.get('PAPER_EXITS','')).startswith('follow') else 'hold'}"
                                + (f" · since {since[5:16]}" if since else ""))
         o = r["open"]
@@ -2068,12 +1862,12 @@ class MainWindow(QMainWindow):
             col = UP if o["unreal"] >= 0 else DOWN
             self.p_open.setText(
                 f"<b>Open:</b> <span style='color:{UP if o['dir'] == 'UP' else DOWN};font-weight:700'>{o['dir']}</span> "
-                f"{o['qty']:.2f} @ {o['ask']:.2f} (cost ${o['cost']:.2f}) · now {o['mark']:.2f} · "
-                f"<span style='color:{col}'>{money(o['unreal'])}</span> · if it wins {money(o['if_win'])}")
+                f"at ${o['ask']:.2f} · now "
+                f"<span style='color:{col}'>{money(o['unreal'])}</span> · {money(o['if_win'])} if it wins")
         else:
             last = r["trades"][-1] if r["trades"] else None
             self.p_open.setText(
-                f"<span style='color:{DIM}'>Last: {last['dir']} {money(last['pnl'])} ({last['how']})</span>" if last
+                f"<span style='color:{DIM}'>Last: {last['dir']} {money(last['pnl'])}</span>" if last
                 else f"<span style='color:{DIM}'>Each call buys ${float(st.get('PAPER_STAKE') or 0):,.0f} "
                      f"at the ask plus fee. Change it in Settings → Paper.</span>")
 
@@ -2092,15 +1886,13 @@ class MainWindow(QMainWindow):
             b.setChecked(i == k)
 
     def style_tabs(self, v15, c15, v5, c5):
-        for i, (b, name, v, col) in enumerate(((self.tab_btns[0], "15-MINUTE", v15, c15),
-                                               (self.tab_btns[1], "5-MINUTE", v5, c5))):
-            on = self.stack.currentIndex() == i
-            b.setText(f"{name}   ·   {v}" if v else name)
-            b.setStyleSheet(f"QPushButton {{ background:{'#1c2430' if on else 'transparent'}; "
-                            f"color:{TEXT if on else '#7d8a9c'}; border:1px solid {'#2c3644' if on else 'transparent'}; "
-                            f"border-left:3px solid {col if on else 'transparent'}; border-radius:12px; "
-                            f"padding:8px 16px; font-weight:700; letter-spacing:.4px; }}"
-                            f"QPushButton:hover {{ color:{TEXT}; background:#18202a; }}")
+        """Tab names; a tab also names its call, so you see it from the other tab."""
+        for b, name, v, col in ((self.tab_btns[0], "15 min", v15, c15), (self.tab_btns[1], "5 min", v5, c5)):
+            text = f"{name}  ·  {nice(v)}" if v else name
+            css = f"QPushButton {{ color:{col}; }}" if v and v != "offline" else ""
+            if b.text() != text or b.styleSheet() != css:
+                b.setText(text)
+                b.setStyleSheet(css)
         self.tab_btns[1].setVisible(bool(self.settings.get("FIVE_M_ENABLED", True)))
 
     def on_5m_call(self, c):          # runs on the 5M polling thread
@@ -2238,6 +2030,7 @@ class MainWindow(QMainWindow):
         for r in reversed(rows):
             items.append((r.get("timestamp", ""), r.get("direction"), r.get("ask_price"), r.get("model_prob"),
                           r.get("net_edge"), r.get("seconds_left"), r.get("result") or "pending"))
+        self.calls_tbl.clearSpans()
         self.calls_tbl.setRowCount(len(items))
         for i, (ts, d, a, mp, e, sl, res) in enumerate(items):
             tl = ""
@@ -2246,7 +2039,7 @@ class MainWindow(QMainWindow):
                                             .replace(tzinfo=timezone.utc).timestamp()).strftime("%I:%M %p").lstrip("0")
             except (ValueError, TypeError):
                 tl = str(ts)[-8:]
-            vals = [tl, d, fmt(eng.to_float(a), "{:.2f}", "--"), fmt(eng.to_float(mp), "{:.0%}", "--"),
+            vals = [tl, d, fmt(eng.to_float(a), "${:.2f}", "--"), fmt(eng.to_float(mp), "{:.0%}", "--"),
                     fmt(eng.to_float(e), "{:+.3f}", "--"), f"T-{sl}s" if sl not in (None, "") else "", res]
             for j, v in enumerate(vals):
                 self.calls_tbl.removeCellWidget(i, j)
@@ -2256,16 +2049,11 @@ class MainWindow(QMainWindow):
                 elif j == 6:
                     self.calls_tbl.setItem(i, j, QTableWidgetItem(""))
                     rc = UP if res == "WIN" else (DOWN if res == "LOSS" else (LIVE if res == "open" else DIM))
-                    self.calls_tbl.setCellWidget(i, j, pill(str(v).upper(), rc, filled=res in ("WIN", "LOSS")))
+                    self.calls_tbl.setCellWidget(i, j, pill(nice(v), rc))
                 else:
                     self.calls_tbl.setItem(i, j, QTableWidgetItem(str(v)))
         if not items:
-            self.calls_tbl.setRowCount(0)
-            self.calls_tbl.setRowCount(1)
-            it = QTableWidgetItem("No calls yet. Calls only fire between 4:00 and 1:05 left when every check passes.")
-            it.setForeground(QBrush(QColor(DIM)))
-            self.calls_tbl.setItem(0, 0, it)
-            self.calls_tbl.setSpan(0, 0, 1, 7)
+            empty_calls(self.calls_tbl)
 
     def refresh_events(self):
         evs = list(eng.EVENTS)
@@ -2356,7 +2144,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, APP_NAME, f"Couldn't save settings: {e}")
 
     def open_history(self):
-        HistoryDialog(self).exec()
+        HistoryDialog(self, self.five if self.stack.currentIndex() == 1 else None).exec()
 
     # ---------- auto-update ----------
     def update_repo(self):

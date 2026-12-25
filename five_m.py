@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 
 import requests
 
@@ -39,6 +40,7 @@ class FiveM:
         self.last_ok = 0.0
         self.started_proc = None          # engine we launched (so we can stop it on quit)
         self.start_msg = ""
+        self.prices = deque(maxlen=900)   # (time, BTC price) seen each second, for the chart
         self._seen: dict = {}             # call id -> status already reported
         self._primed = False
         self._stop = threading.Event()
@@ -101,6 +103,9 @@ class FiveM:
                 r.raise_for_status()
                 st = r.json()
                 self.state, self.ok, self.err, self.last_ok = st, True, "", time.time()
+                spot = (st.get("live") or {}).get("spot")
+                if spot:
+                    self.prices.append((time.time(), spot))
                 self._check_calls(st)
             except Exception as e:  # noqa: BLE001
                 self.ok = False
