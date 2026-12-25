@@ -1,0 +1,29 @@
+#!/bin/bash
+# Opens the packaged Mac app for real, checks that both bots come up, then quits it.
+APP="${1:-dist/Poly AI.app}"
+D="$HOME/Library/Application Support/Poly AI"
+OUT=$(mktemp)
+fail=0
+open --stdout "$OUT" --stderr "$OUT" "$APP"
+for i in $(seq 90); do
+  curl -fs http://127.0.0.1:8791/api/debug && { echo " <- 5M up after ${i}s"; break; }
+  sleep 1
+done
+sleep 10
+echo "--- processes";    pgrep -fl "Poly AI.app" || { echo "app is not running"; fail=1; }
+echo "--- 15M";          curl -s -o /dev/null -w "phone page HTTP %{http_code}\n" http://127.0.0.1:8792/ || fail=1
+echo "--- 5M";           curl -fs http://127.0.0.1:8791/api/debug || fail=1
+echo; echo "--- app output"; tail -40 "$OUT"
+echo "--- files";        find "$D" -type f -exec ls -l {} \;
+echo "--- app errors";   cat "$D/15M Poly AI/app_errors.log" 2>/dev/null
+echo "--- 5M log";       tail -30 "$D/5M Poly AI/bot_output_5m.log" 2>/dev/null
+if [ $fail = 1 ]; then
+  P=$(pgrep -f "Poly AI.app" | head -1)
+  [ -n "$P" ] && { sample "$P" 2 -mayDie 2>/dev/null | sed -n 1,90p; }
+  for f in "$HOME"/Library/Logs/DiagnosticReports/Poly*; do [ -f "$f" ] && head -c 6000 "$f"; done
+fi
+osascript -e 'tell application id "com.hottemper13.polyai" to quit' & Q=$!
+for i in $(seq 25); do pgrep -f "Poly AI.app" >/dev/null || break; sleep 1; done
+kill $Q 2>/dev/null
+if pgrep -fl "Poly AI.app"; then echo "still running after quit"; pkill -9 -f "Poly AI.app"; fail=1; else echo "quit cleanly after ${i}s"; fi
+exit $fail
