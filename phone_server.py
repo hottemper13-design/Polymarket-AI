@@ -7,6 +7,8 @@
 # =============================================================================
 import json
 import socket
+import socketserver
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -16,7 +18,13 @@ def local_addresses():
     """(tailscale_ips, lan_ips) for this PC."""
     ips = set()
     try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+        if sys.platform == "darwin":        # looking up its own name can hang a Mac for a minute
+            from PySide6.QtNetwork import QAbstractSocket, QNetworkInterface
+            for a in QNetworkInterface.allAddresses():
+                if a.protocol() == QAbstractSocket.NetworkLayerProtocol.IPv4Protocol and \
+                        a.toString().startswith("100."):     # Tailscale; the Wi-Fi one is found below
+                    ips.add(a.toString())
+        for info in [] if sys.platform == "darwin" else socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ips.add(info[4][0])
     except OSError:
         pass
@@ -35,6 +43,15 @@ def local_addresses():
         elif not ip.startswith("127."):
             lan.append(ip)
     return ts, lan
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        """Skip HTTPServer's reverse name lookup (unused here; it can hang a Mac at startup)."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class PhoneServer:
@@ -79,7 +96,7 @@ class PhoneServer:
                     self._send(404, "not found", "text/plain")
 
         try:
-            self.httpd = ThreadingHTTPServer(("0.0.0.0", self.port), H)
+            self.httpd = Server(("0.0.0.0", self.port), H)
             self.httpd.daemon_threads = True
             threading.Thread(target=self.httpd.serve_forever, name="phone-server", daemon=True).start()
             self.error = ""

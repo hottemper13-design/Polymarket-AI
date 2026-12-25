@@ -4,9 +4,19 @@ APP="${1:-dist/Poly AI.app}"
 D="$HOME/Library/Application Support/Poly AI"
 OUT=$(mktemp)
 fail=0
+python3 - <<'PY'
+import socket, time
+for name, f in (("getaddrinfo(own name)", lambda: socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)),
+                ("getfqdn(0.0.0.0)", lambda: socket.getfqdn("0.0.0.0"))):
+    t = time.time()
+    try: f()
+    except OSError as e: print(e)
+    print(f"{name}: {time.time() - t:.1f}s", flush=True)
+PY
 open --stdout "$OUT" --stderr "$OUT" "$APP"
 for i in $(seq 90); do
   curl -fs http://127.0.0.1:8791/api/debug && { echo " <- 5M up after ${i}s"; break; }
+  [ "$i" = 45 ] && { echo "5M not up within 45s"; fail=1; }
   sleep 1
 done
 sleep 10
