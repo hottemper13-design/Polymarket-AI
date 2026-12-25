@@ -170,6 +170,24 @@ jobs:
         if: steps.need.outputs.build == 'true'
         run: bash build_mac.sh "$VERSION"
 
+      - name: Open the real app and check both bots come up
+        if: steps.need.outputs.build == 'true'
+        run: |
+          D="$HOME/Library/Application Support/Poly AI"
+          open "dist/Poly AI.app"
+          for _ in $(seq 60); do
+            curl -fs http://127.0.0.1:8791/api/debug && break
+            sleep 1
+          done
+          sleep 20
+          screencapture -x dist/screen.png || true
+          cat "$D/15M Poly AI/app_errors.log" 2>/dev/null || echo "no app errors"
+          curl -fs http://127.0.0.1:8791/api/debug
+          pgrep -fl "Poly AI.app"
+          osascript -e 'tell application id "com.hottemper13.polyai" to quit' || true
+          sleep 10
+          if pgrep -fl "Poly AI.app"; then echo "::warning::still running after quit"; pkill -f "Poly AI.app"; fi
+
       - name: Publish
         if: steps.need.outputs.publish == 'true'
         run: gh release upload "v$VERSION" "dist/$ASSET" "dist/$ASSET.sha256" --clobber --repo "$GITHUB_REPOSITORY"
@@ -182,3 +200,4 @@ jobs:
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/*.png
