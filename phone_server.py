@@ -200,7 +200,8 @@ for(const x of ['15','5'])$('p'+x).innerHTML=`
 <div class="card sides num"><div id="u${x}"></div><div id="d${x}"></div></div>
 <div class="card" style="padding:12px"><canvas class="chart" id="c${x}"></canvas></div>
 <div class="card"><h2><span>Paper trading</span><span id="pc${x}"></span></h2><div class="grid three" style="margin-top:0;align-items:end">${kv('pb'+x,'Balance',1)}${kv('pp'+x,'Profit / loss')}${kv('pw'+x,'Won / lost')}</div>
-<canvas class="spark" id="k${x}"></canvas><div class="num" style="font-size:15px" id="po${x}"></div><div class="grid" style="margin-top:12px">${kv('pr'+x,'Return')}${kv('pd'+x,'Max drawdown')}</div></div>
+<canvas class="spark" id="k${x}"></canvas><div class="num" style="font-size:15px" id="po${x}"></div><div class="grid" style="margin-top:12px">${kv('pr'+x,'Return')}${kv('pd'+x,'Max drawdown')}</div>
+<div style="border-top:1px solid var(--line);margin-top:16px;padding-top:14px"><h2>If the AI traded these live</h2><div class="grid three" style="margin-top:0">${kv('ca'+x,'Paper')}${kv('cb'+x,'Live automated')}${kv('cd'+x,'Difference')}</div><div class="note" style="margin-top:10px" id="cn${x}"></div></div></div>
 <div class="card"><h2>Recent calls</h2><div class="num" id="cl${x}"></div></div>
 <div class="card"><details id="dt${x}"><summary>Activity<span>Show / hide</span></summary><div class="log" id="l${x}"></div></details></div>`;
 let S=null,offset=0,lastOk=0,ver=null,cur='15';
@@ -238,6 +239,7 @@ function render(){if(!S||S.error)return;const live=S.live||S.m5?.mode==='LIVE_TR
  side('u'+x,'UP',...m.up);side('d'+x,'DOWN',...m.dn);chart('c'+x,m);
  const P=m.paper||{};put('pc'+x,'$'+(P.stake||0)+' per trade');put('pb'+x,P.balance==null?'--':'$'+f2(P.balance));put('pp'+x,money(P.pnl),ud(P.pnl));put('pw'+x,P.n==null?'--':P.wins+' / '+P.losses);
  put('pr'+x,P.roi==null?'--':(P.roi>=0?'+':'')+(P.roi*100).toFixed(1)+'%',ud(P.roi));put('pd'+x,P.max_dd?'-$'+f2(P.max_dd):'$0.00',P.max_dd?C.DOWN:'');spark('k'+x,P.equity);
+ const Q=P.cmp||{n:0},cd=Q.n?Q.auto-Q.paper:null;put('ca'+x,Q.n?money(Q.paper):'--',Q.n?ud(Q.paper):'');put('cb'+x,Q.n?money(Q.auto):'--',Q.n?ud(Q.auto):'');put('cd'+x,money(cd),ud(cd));put('cn'+x,Q.note||'');
  const o=P.open;$('po'+x).innerHTML=o?`<b>Open:</b> <b style="color:${C[o.dir]}">${esc(o.dir)}</b> at $${o.ask.toFixed(2)} · now <span style="color:${ud(o.unreal)}">${money(o.unreal)}</span> · ${money(o.if_win)} if it wins`:'';
  const cs=m.calls||[];$('cl'+x).innerHTML=cs.length?'<table><tr><th>Time</th><th>Call</th><th>Price</th><th>Model</th><th>Result</th></tr>'+cs.map(c=>{const r=c.result==='WIN'?['Win',C.UP]:c.result==='LOSS'?['Loss',C.DOWN]:['Open',C.LIVE];
   return `<tr><td>${esc(c.time)}</td><td class="b" style="color:${C[c.dir]||''}">${esc(c.dir)}</td><td>${c.ask==null||c.ask===''?'--':'$'+(+c.ask).toFixed(2)}</td><td>${c.p==null||c.p===''?'--':Math.round(c.p*100)+'%'}</td><td class="b" style="color:${r[1]}">${r[0]}</td></tr>`}).join('')+'</table>':'<div class="note">No calls yet</div>';

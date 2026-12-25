@@ -52,6 +52,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+import live_check
+
 try:
     import websockets
 except ImportError:
@@ -142,7 +144,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.9.1"
+BOT_VERSION = "2.13.0"
 
 
 def _data_dir() -> str:
@@ -231,6 +233,7 @@ CSV_FIELDS = [
     "model_prob", "ask_price", "net_edge", "decision", "direction", "signals",
     "skip_reason", "settlement_avg", "actual_outcome", "outcome_source", "result",
     "paper_pnl", "rolling_win_rate", "call_kind", "bid_at_call", "exit_bid", "exit_sec_left",
+    "auto_levels",
 ]
 
 
@@ -556,6 +559,8 @@ class Book:
     avg_ask_lvl: float = 0.0
     state: str = ""
     ts: float = 0.0
+    bids: list = field(default_factory=list)     # top levels: (price, contracts)
+    asks: list = field(default_factory=list)
 
     @property
     def spread(self) -> Optional[float]:
@@ -601,7 +606,7 @@ def book_from_marketdata(md: dict) -> Book:
     """Order book from a REST book response or a live-stream marketData message."""
     bids = parse_levels(md.get("bids"), descending=True)[:BOOK_LEVELS]
     asks = parse_levels(md.get("offers") or md.get("asks"), descending=False)[:BOOK_LEVELS]
-    b = Book(state=str(md.get("state") or ""), ts=now())
+    b = Book(state=str(md.get("state") or ""), ts=now(), bids=bids, asks=asks)
     if bids:
         b.best_bid = bids[0][0]
         b.bid_vol = sum(q for _, q in bids)
@@ -1067,7 +1072,7 @@ def _evaluate(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
         "decision": ("STRONG BUY CALL " + direction) if kind == "STRONG" else
                     f"HIGH-PROBABILITY CALL {direction} (MARKET PRICED IN - MAKER ONLY / NO TAKER EDGE)",
         "signals": rd.signals, "z": round(z, 3), "fee": round(fee, 4),
-        "bid_at_call": (bk.up_bid() if direction == "UP" else bk.down_bid()),
+        "bid_at_call": (bk.up_bid() if direction == "UP" else bk.down_bid()), "call_ts": now(),
     }
     log(f">>> {rd.call_snapshot['decision']} | p={p_win:.3f} ask={ask:.2f} fee={fee:.3f} "
         f"edge={net_edge:+.3f} | spot={spot:,.2f} strike={rd.strike:,.2f} [{rd.strike_type}] "
@@ -1454,6 +1459,7 @@ async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -
         "rolling_win_rate": f"{stats.win_rate:.4f}" if stats.win_rate is not None else "",
         "call_kind": rd.call_kind or "", "bid_at_call": snap.get("bid_at_call", ""),
         "exit_bid": snap.get("exit_bid", ""), "exit_sec_left": snap.get("exit_sec_left", ""),
+        "auto_levels": snap.get("auto_levels", ""),
     }
     write_csv(row)
     HISTORY.append(row)
@@ -1463,6 +1469,21 @@ async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -
 # =============================================================================
 # LIVE EXECUTION
 # =============================================================================
+def check_auto_fill(rd: Round) -> None:
+    """One second after a call: what was really for sale at our price (paper vs live comparison)."""
+    snap, bk = rd.call_snapshot, rd.book
+    if "auto_levels" in snap or bk is None or not snap.get("call_ts"):
+        return
+    age = now() - snap["call_ts"]
+    if age < live_check.ORDER_DELAY_SEC:
+        return
+    if age > 10:
+        snap["auto_levels"] = ""           # no fresh book in time: leave this call unmeasured
+    elif rd.book_live or bk.ts >= snap["call_ts"] + live_check.ORDER_DELAY_SEC:
+        side = bk.asks if rd.call_dir == "UP" else [(round(1 - p, 4), q) for p, q in bk.bids]
+        snap["auto_levels"] = live_check.levels_text(side, snap["ask_price"])
+
+
 async def maybe_trade(rd: Round, pm: PolyUS, stats: Stats) -> None:
     if DRY_RUN or not LIVE_EXECUTION or not rd.call_dir or rd.trades >= MAX_TRADES_PER_ROUND:
         return
@@ -1820,6 +1841,7 @@ async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats, bs: Optional[BookSt
                 if rd.call_dir:
                     advise(rd, feeds, sec_left)
                     await maybe_trade(rd, pm, stats)
+                    check_auto_fill(rd)
                     if rd.order_id and sec_left <= 60:
                         await check_fill(rd, pm, cancel_rest=True)
             finally:

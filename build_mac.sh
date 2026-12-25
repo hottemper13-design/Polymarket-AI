@@ -9,7 +9,7 @@ NAME="Poly AI"; APP="dist/$NAME.app"; ZIP="PolyAI-mac-$CHIP.zip"
 sed -i '' "s/^APP_VERSION = \"[^\"]*\"/APP_VERSION = \"$VERSION\"/" caller_app.py
 
 python3 -m pip install -r requirements.txt pyinstaller pillow pyflakes
-python3 -m pyflakes btc_engine.py caller_app.py updater.py five_m.py phone_server.py
+python3 -m pyflakes btc_engine.py caller_app.py updater.py five_m.py phone_server.py live_check.py
 
 # the 5M bot, from its own repo
 rm -rf build/five_m && mkdir -p build
@@ -21,7 +21,7 @@ python3 -m PyInstaller --noconfirm --clean --windowed --name "$NAME" --icon app.
   --add-data app.ico:. --add-data build/five_m/btc5_call_bot.py:five_m_bot \
   --collect-submodules websockets --collect-all polymarket_us --collect-all httpx --collect-all nacl --collect-all certifi \
   --hidden-import _cffi_backend --hidden-import btc_engine --hidden-import updater --hidden-import phone_server \
-  --hidden-import five_m --hidden-import mac_support --hidden-import Foundation \
+  --hidden-import five_m --hidden-import live_check --hidden-import mac_support --hidden-import Foundation \
   --exclude-module tkinter --exclude-module matplotlib --exclude-module PyQt5 --exclude-module PyQt6 \
   caller_app.py
 
