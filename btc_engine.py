@@ -140,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.16.0"
+BOT_VERSION = "2.17.0"
 
 
 def _data_dir() -> str:
@@ -1711,7 +1711,7 @@ class BookStream:
         return None
 
 
-BOOK_5M = BookStream()                   # the 5-minute market's book, for its live test run (no orders)
+BOOK_5M = BookStream()                   # the 5-minute market's book, for the 5M bot and its live test run
 
 
 async def book_stream_loop(bs: BookStream, pm: PolyUS, main: Optional[BookStream] = None) -> None:

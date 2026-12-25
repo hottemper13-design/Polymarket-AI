@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.16.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.17.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -946,6 +946,7 @@ def paper_card(page, stake, on_reset, title):
     h4.addStretch()
     page.l_tag = lbl("Test run", css=f"color:{DIM};font-size:9pt;")
     h4.addWidget(page.l_tag)
+    page.live_row = h4
     card.lay.addLayout(h4)
     page.l_pnl, page.l_n, page.l_miss = StatBox("Profit / loss", 18), StatBox("Won / lost", 18), StatBox("Not filled", 18)
     r4 = QHBoxLayout()
@@ -1117,6 +1118,10 @@ class FiveMPanel(QWidget):
 
         self.stake = StakeBox(win, "PAPER5_STAKE")
         pc, more = paper_card(self, self.stake, self.reset_paper, "Paper trading")
+        self.b_live = QPushButton("Turn on")
+        self.b_live.setObjectName("solid")
+        self.b_live.clicked.connect(self.toggle_live)
+        self.live_row.addWidget(self.b_live)
         right.addWidget(pc)
         kc = Card("Recent calls")
         self.tbl = calls_table()
@@ -1132,6 +1137,40 @@ class FiveMPanel(QWidget):
         for w in self.detail_widgets:
             w.setVisible(on)
         simple_columns(self.tbl, on)
+
+    def toggle_live(self):
+        """Switch the 5-minute bot between calls only and real orders."""
+        f, st = self.win.five, self.win.settings
+        say = lambda msg: QMessageBox.information(self, APP_NAME, msg)
+        if not f.ok:
+            return say("The 5-minute bot isn't running, so live trading can't be changed right now.")
+        if self.win.live5():
+            return say(f.ask("/api/mode", {"mode": "CALL_ONLY"}).get("msg") or "Done.")
+        if f.version() < 4:
+            return say("Update the 5-minute bot first: Settings → 5M → Check for 5M update. "
+                       "The older version works from prices that can be 30 seconds old.")
+        if not eng.PM_AUTHED:
+            return say("No Polymarket API key was found (PM_US_KEY and PM_US_SECRET), so live trading can't be turned on.")
+        stake, loss = float(st.get("PAPER5_STAKE") or 10), float(st.get("LIVE5_DAILY_LOSS") or 10)
+        box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME,
+                          "Turn on LIVE trading for the 5-minute bot?\n\n"
+                          f"It will place real orders on Polymarket US: up to ${stake:,.2f} on every call, bought at the "
+                          "call price or skipped, and held to the end.\n\n"
+                          f"It stops for the day once real losses reach ${loss:,.2f}. One trade can lose more than that "
+                          "if the amount is bigger. This is separate from the 15-minute bot's stop.\n\n"
+                          "This bot has never placed a real order, and it only just switched to live prices, so its "
+                          "past results don't show how it will do. $1 per trade is the safest way to start.",
+                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Yes).setText(f"Turn on, ${stake:,.0f} per trade")
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        r = f.ask("/api/stake", {"stake": stake, "daily_loss": loss})      # the amount first, then live
+        if r.get("ok"):
+            r = f.ask("/api/mode", {"mode": "LIVE_TRADE", "confirm": "LIVE"})
+        say("Live trading is on for the 5-minute bot. It restarts now and is ready in a few seconds. "
+            "Keep this app open: it sends the bot its live prices." if r.get("ok")
+            else f"Live trading was not turned on. {r.get('msg') or ''}")
 
     def reset_paper(self):
         if QMessageBox.question(self, APP_NAME, "Reset 5M paper trading to the starting balance and count only "
@@ -1149,6 +1188,10 @@ class FiveMPanel(QWidget):
         r = paper5_results(self.win.five.settles(), st, open_call, bid)
         self.last = r
         show_live(self, live_results(5, self.win.five.settles(), st, self.win.live5(), self.win.live5_checks(), self.win.tape5))
+        self.b_live.setText("Turn off" if self.win.live5() else "Turn on")
+        self.b_live.setEnabled(self.win.five.ok)
+        if self.win.live5() and not s.get("feed"):
+            self.l_note.setText("Live trading is on, but there are no live prices right now, so no orders are placed.")
         self.win.sync_5m_amount()
         money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
         self.p_bal.set(f"${r['balance']:,.2f}", None, 26)
@@ -1453,6 +1496,9 @@ class SettingsDialog(QDialog):
                     b.clicked.connect(lambda _=False, f=fn: self.run_5m(panel, f))
                     row.addWidget(b)
                 form.addRow(row)
+                lv = QPushButton("Turn live trading off" if self.parent().live5() else "Turn live trading on")
+                lv.clicked.connect(lambda: (self.reject(), QTimer.singleShot(0, panel.toggle_live)))
+                form.addRow("Live trading (real money)", lv)
                 self.note5 = lbl("", "dim", wrap=True)
                 form.addRow(self.note5)
             if tab == "App":
@@ -1979,7 +2025,8 @@ class MainWindow(QMainWindow):
         return not self.settings.get("DRY_RUN", True) and bool(self.settings.get("LIVE_EXECUTION"))
 
     def live5(self):
-        return (self.five.state or {}).get("mode") == "LIVE_TRADE"
+        s = self.five.state or {}
+        return s.get("mode") == "LIVE_TRADE" and not s.get("live_off")
 
     def live5_checks(self):
         """What each 5M call would really have got: Polymarket's trade records, else the quick estimate."""
@@ -1993,11 +2040,7 @@ class MainWindow(QMainWindow):
         cfg, now = s.get("settings") or {}, time.time()
         stake, loss = float(self.settings.get("PAPER5_STAKE") or 10), float(self.settings.get("LIVE5_DAILY_LOSS") or 10)
         same = abs((cfg.get("MAX_RISK_PER_TRADE") or 0) - stake) < 1e-6 and abs((cfg.get("DAILY_LOSS_LIMIT") or 0) + loss) < 1e-6
-        try:
-            new_enough = int(str(s.get("version") or "v0").lstrip("v").split(".")[0]) >= 3
-        except ValueError:
-            new_enough = False
-        if not self.five.ok or not cfg or same or not new_enough or (not confirm and now < getattr(self, "_sync5_next", 0)):
+        if not self.five.ok or not cfg or same or self.five.version() < 3 or (not confirm and now < getattr(self, "_sync5_next", 0)):
             return
         self._sync5_next = now + 15
         body = {"stake": stake, "daily_loss": loss, **({"confirm": "LIVE"} if confirm else {})}
@@ -2472,6 +2515,7 @@ class MainWindow(QMainWindow):
     def maybe_auto_install(self, s, sec_left):
         """Install only when nothing is at stake: no call this round and calls not yet open."""
         if (self.update_path and self.settings.get("AUTO_INSTALL_UPDATES") and not s.get("call_dir")
+                and not (self.five.ok and (self.five.state or {}).get("open_trade"))
                 and sec_left > eng.EVAL_MAX_SEC_LEFT + 60 and sec_left < 840):
             self.install_update()
 

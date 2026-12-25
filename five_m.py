@@ -112,6 +112,7 @@ class FiveM:
         if self.thread is None:
             self.thread = threading.Thread(target=self._loop, name="5m-poll", daemon=True)
             self.thread.start()
+            threading.Thread(target=self._feed_loop, name="5m-prices", daemon=True).start()
 
     def stop(self):
         self._stop.set()
@@ -133,6 +134,32 @@ class FiveM:
                 self.ok = False
                 self.err = type(e).__name__
             self._stop.wait(1.0)
+
+    def version(self) -> int:
+        try:
+            return int(str((self.state or {}).get("version") or "v0").lstrip("v").split(".")[0])
+        except ValueError:
+            return 0
+
+    def _feed_loop(self):
+        """Give the 5M bot live prices: every change of the order book (at most 5 a second), and at least
+        once a second. The web address it polls by itself can be up to 30 seconds old."""
+        sess, sent, sent_at = requests.Session(), None, 0.0
+        while not self._stop.wait(0.2):
+            try:
+                s = self.follow.stream if self.follow else None
+                bk, slug = (s.book, s.slug) if s else (None, None)
+                if not (self.ok and self.version() >= 4 and bk is not None and slug and s.connected and s.want == slug):
+                    continue
+                t = time.time()
+                if bk is sent and t - sent_at < 1.0:
+                    continue
+                sess.post(self.base() + "/api/book", timeout=1.0, json={
+                    "slug": slug, "bids": bk.bids, "asks": bk.asks, "state": bk.state,
+                    "age": max(0.0, t - bk.ts)}).close()
+                sent, sent_at = bk, t
+            except Exception:  # noqa: BLE001
+                self._stop.wait(0.5)
 
     def _check_calls(self, st: dict):
         calls = st.get("calls") or []
@@ -186,6 +213,13 @@ class FiveM:
             return "Starting the 5M engine…"
         except OSError as e:
             return f"Couldn't start 5M: {e}"
+
+    def ask(self, path: str, body: dict = None) -> dict:
+        """POST and return the bot's full answer: {"ok": ..., "msg": ...}."""
+        try:
+            return requests.post(self.base() + path, json=body or {}, timeout=8).json()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"The 5-minute bot didn't answer ({type(e).__name__})."}
 
     def post(self, path: str, body: dict = None) -> str:
         try:
