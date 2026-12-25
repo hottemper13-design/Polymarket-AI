@@ -2,3 +2,4 @@ polymarket-us>=2.4
 websockets>=12
 PySide6>=6.5
 requests
+pyobjc-framework-Cocoa; sys_platform == "darwin"

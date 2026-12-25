@@ -11,7 +11,9 @@
 
 import hashlib
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -21,7 +23,9 @@ from pathlib import Path
 import requests
 
 APP_STEM = "BTC15mCaller"
-ASSET_NAME = APP_STEM + ".exe"
+IS_MAC = sys.platform == "darwin"
+MAC_ASSET = f"PolyAI-mac-{'apple-silicon' if platform.machine() == 'arm64' else 'intel'}.zip"
+ASSET_NAME = MAC_ASSET if IS_MAC else APP_STEM + ".exe"
 CHECKSUM_NAME = ASSET_NAME + ".sha256"
 TIMEOUT = 15
 
@@ -133,6 +137,53 @@ def check_latest_api(repo: str, current_version: str):
                       page_url=j.get("html_url") or f"https://github.com/{repo}/releases")
 
 
+def staging_dir() -> Path:
+    """Where a new version is downloaded: next to the exe, or a cache folder on a Mac."""
+    if not IS_MAC:
+        return Path(sys.executable).parent
+    d = Path.home() / "Library" / "Caches" / "Poly AI"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def discard(path: Path) -> None:
+    try:
+        shutil.rmtree(path) if Path(path).is_dir() else Path(path).unlink()
+    except OSError:
+        pass
+
+
+def unpack_mac(archive: Path) -> Path:
+    """Unzip the verified download; returns the new .app inside it."""
+    out = archive.parent / "new"
+    shutil.rmtree(out, ignore_errors=True)
+    r = subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(out)], capture_output=True)
+    discard(archive)
+    apps = list(out.glob("*.app"))
+    if r.returncode != 0 or len(apps) != 1:
+        raise UpdateError("Couldn't unpack the update.")
+    return apps[0]
+
+
+def mac_bundle() -> Path:
+    return Path(sys.executable).parents[2]        # Poly AI.app/Contents/MacOS/Poly AI
+
+
+def apply_mac(new_app: Path, extra_args=()) -> None:
+    app = mac_bundle()
+    if "/AppTranslocation/" in str(app) or not os.access(app.parent, os.W_OK):
+        raise UpdateError("Move Poly AI into your Applications folder, reopen it, then update.")
+    old = staging_dir() / f"old-{int(time.time())}.app"
+    shutil.move(str(app), str(old))
+    try:
+        shutil.move(str(new_app), str(app))
+    except OSError:
+        shutil.rmtree(app, ignore_errors=True)
+        shutil.move(str(old), str(app))           # roll back
+        raise
+    subprocess.Popen(["/usr/bin/open", "-n", str(app), "--args", *extra_args], env=clean_env())
+
+
 def download(info: UpdateInfo, dest_dir: Path, current_version: str, progress=None) -> Path:
     """Download to dest_dir/<app>.new.exe and verify size + SHA-256."""
     dest_dir = Path(dest_dir)
@@ -158,7 +209,7 @@ def download(info: UpdateInfo, dest_dir: Path, current_version: str, progress=No
         if h.hexdigest() != info.sha256:
             raise UpdateError("Downloaded file failed its checksum check; discarded.")
         os.replace(part, final)
-        return final
+        return unpack_mac(final) if IS_MAC else final
     except Exception:
         try:
             part.unlink()
@@ -178,6 +229,9 @@ def clean_env() -> dict:
 
 def self_test(exe: Path, timeout: int = 240) -> None:
     """Run `exe --self-test`; raise UpdateError unless it exits cleanly."""
+    if IS_MAC:
+        exe = Path(exe) / "Contents" / "MacOS" / mac_bundle().stem
+        exe = exe if exe.exists() else next(exe.parent.iterdir())
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
         r = subprocess.run([str(exe), "--self-test"], env=clean_env(), timeout=timeout,
@@ -193,6 +247,8 @@ def apply_and_restart(new_exe: Path, extra_args=()) -> None:
     """Swap the running exe for new_exe and launch it. Caller must then quit."""
     if not is_frozen():
         raise UpdateError("Self-install only works in the packaged .exe.")
+    if IS_MAC:
+        return apply_mac(Path(new_exe), extra_args)
     exe = Path(sys.executable)
     new_exe = Path(new_exe)
     old = exe.with_name(f"{exe.stem}.old-{int(time.time())}.exe")
@@ -212,6 +268,10 @@ def apply_and_restart(new_exe: Path, extra_args=()) -> None:
 def cleanup_old_versions() -> None:
     """Delete leftovers from a previous update (runs at startup)."""
     if not is_frozen():
+        return
+    if IS_MAC:
+        for f in staging_dir().glob("*"):
+            discard(f)
         return
     folder = Path(sys.executable).parent
     for pattern in (f"{APP_STEM}.old-*.exe", f"{APP_STEM}.new.exe.part", f"{APP_STEM}.new.exe"):

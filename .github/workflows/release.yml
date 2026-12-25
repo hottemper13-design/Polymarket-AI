@@ -1,4 +1,5 @@
-# Builds BTC15mCaller.exe on a Windows runner and publishes it as a GitHub Release.
+# Builds BTC15mCaller.exe on a Windows runner and publishes it as a GitHub Release,
+# then builds the Mac app (Apple silicon + Intel) and adds it to the same release.
 #
 # To release a new version: change APP_VERSION in caller_app.py and push to main.
 # If no release exists yet for that version, this builds the exe and publishes
@@ -23,6 +24,8 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -126,3 +129,56 @@ jobs:
         with:
           name: BTC15mCaller
           path: dist/
+
+  mac:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, asset: PolyAI-mac-apple-silicon.zip}
+          - {os: macos-15-intel, asset: PolyAI-mac-intel.zip}
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is this Mac build needed?
+        id: need
+        run: |
+          publish=false; build=false
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            names=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            if ! grep -qx "$ASSET.sha256" <<< "$names"; then publish=true; build=true; fi
+          else
+            build=true
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "v$VERSION $ASSET publish=$publish build=$build"
+
+      - uses: actions/setup-python@v5
+        if: steps.need.outputs.build == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build and self-test
+        if: steps.need.outputs.build == 'true'
+        run: bash build_mac.sh "$VERSION"
+
+      - name: Publish
+        if: steps.need.outputs.publish == 'true'
+        run: gh release upload "v$VERSION" "dist/$ASSET" "dist/$ASSET.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Upload test build
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            dist/*.zip
+            dist/*.sha256

@@ -14,6 +14,26 @@ It **updates itself** from this repo's GitHub Releases.
 
 `settings.json` and `btc_15m_calls_log.csv` are created next to the exe. Updates never touch them.
 
+## Install on a Mac
+One app, **Poly AI**, holds both the 15M and the 5M bot. Needs macOS 13 or newer.
+1. From the latest [release](https://github.com/hottemper13-design/Polymarket-AI/releases/latest) download
+   **PolyAI-mac-apple-silicon.zip** (M1 or newer) or **PolyAI-mac-intel.zip**
+   (Apple menu → About This Mac shows which chip you have).
+2. Double-click the zip, then drag **Poly AI** into **Applications**. Updates only work from there.
+3. Open it. The app isn't signed with a paid Apple certificate, so the first time macOS blocks it: go to
+   **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+
+Settings and logs are in `~/Library/Application Support/Poly AI/` (Settings → App → Open data folder).
+The Mac has its own call log and paper balance, separate from the PC's. Closing the window keeps it running;
+**Cmd+Q** quits. It keeps the Mac from idling to sleep, but closing a laptop's lid still stops it.
+
+Live trading keys go in the Keychain. Run each line in Terminal; it asks for the value, so nothing is shown:
+```
+security add-generic-password -U -a "$USER" -s PM_US_KEY -w
+security add-generic-password -U -a "$USER" -s PM_US_SECRET -w
+```
+Don't run live trading on the PC and the Mac at once: each would place its own orders with its own loss limit.
+
 ## Updates
 The app checks for a new release every 30 minutes. It downloads it, checks the SHA-256,
 runs the new version's self-test, then swaps itself only when nothing is at stake
@@ -49,5 +69,7 @@ Limits: $1 per trade, 1 trade per round, stop after −$10 in a day (all adjusta
 | `caller_app.py` | Desktop app (window, chart, settings, alerts, updates) |
 | `btc_engine.py` | Engine; also runs alone in a terminal: `python btc_engine.py` |
 | `updater.py` | Self-update from GitHub Releases |
+| `five_m.py` | Connects to the 5M engine |
+| `mac_support.py`, `build_mac.sh` | Mac-only code and the Mac build |
 | `run_app.bat` | Run from Python without building |
 | `build_exe.bat` | Build the exe locally |

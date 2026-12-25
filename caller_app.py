@@ -18,6 +18,11 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+IS_MAC = sys.platform == "darwin"
+if IS_MAC:
+    import mac_support
+    mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
+
 APP_NAME = "15M Poly AI"
 APP_VERSION = "2.11.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
@@ -36,6 +41,13 @@ def _self_test():
         for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m",
                     "websockets", "httpx", "nacl.signing", "polymarket_us", "btc_engine", "updater"):
             importlib.import_module(mod)
+        if IS_MAC:
+            import ssl
+            mac_support.fix_certificates()
+            assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 50, "no root certificates"
+            importlib.import_module("Foundation")
+            if mac_support.FROZEN:
+                assert mac_support.bot_version(os.path.join(sys._MEIPASS, "five_m_bot", mac_support.BOT5)) > 0
         eng_mod = sys.modules["btc_engine"]
         assert abs(eng_mod.phi(0.0) - 0.5) < 1e-9
         assert eng_mod.extract_strike({"assetPriceTerms": {"priceToBeat": "90000.5"}}) == 90000.5
@@ -54,10 +66,13 @@ def _self_test():
 if "--self-test" in sys.argv:
     _self_test()
 
+if IS_MAC:
+    mac_support.before_imports()
+
 import json                                                     # noqa: E402
 
 import requests                                                 # noqa: E402
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, QUrl, Signal, Slot  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, QUrl, Signal, Slot  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket                       # noqa: E402
 from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QIcon,  # noqa: E402
                            QPainter, QPainterPath, QPen, QPixmap)
@@ -234,6 +249,11 @@ def send_push(server, topic, title, body, tags="chart_with_upwards_trend", prior
 
 
 def play_sound():
+    if IS_MAC:
+        try:
+            return mac_support.beep()
+        except OSError:
+            pass
     try:
         import winsound
         winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
@@ -1265,8 +1285,8 @@ SPEC = {
     "5M": [
         ("FIVE_M_ENABLED", "Show 5M Poly AI in this app", "bool", None),
         ("FIVE_M_AUTOSTART", "Start the 5M engine automatically if it isn't running", "bool", None),
-        ("ALERT_5M", "Alert on 5M calls (sound, Windows, phone)", "bool", None),
-        ("FIVE_M_DIR", "5M Poly AI folder (blank = Documents\\Trading\\5M Poly AI)", "str", None),
+        ("ALERT_5M", f"Alert on 5M calls (sound, {'Mac' if IS_MAC else 'Windows'}, phone)", "bool", None),
+        ("FIVE_M_DIR", "5M Poly AI folder (blank = the built-in one)" if IS_MAC else "5M Poly AI folder (blank = Documents\\Trading\\5M Poly AI)", "str", None),
         ("PAPER5_BANKROLL", "5M paper: starting balance ($)", "float", (1, 1_000_000, 50, 2)),
         ("PAPER5_STAKE", "5M paper: amount per call ($, includes fee)", "float", (1, 100_000, 5, 2)),
     ],
@@ -1274,7 +1294,7 @@ SPEC = {
         ("CHECK_UPDATES", "Check GitHub for updates", "bool", None),
         ("AUTO_INSTALL_UPDATES", "Install updates automatically (between calls)", "bool", None),
         ("UPDATE_REPO", "Update source (owner/repo; blank = built-in)", "str", None),
-        ("KEEP_IN_TRAY", "Keep running in the system tray when closed", "bool", None),
+        ("KEEP_IN_TRAY", f"Keep running in the {'menu bar' if IS_MAC else 'system tray'} when closed", "bool", None),
         ("RESEARCH_LOG", "Save research data so the strategy can be improved (recommended)", "bool", None),
     ],
 }
@@ -1317,7 +1337,7 @@ class SettingsDialog(QDialog):
                 self.widgets[key] = (kind, ed)
                 form.addRow(label, ed)
             if tab == "Trading":
-                note = QLabel("API key (PM_US_KEY + PM_US_SECRET Windows environment variables, "
+                note = QLabel(f"API key (PM_US_KEY + PM_US_SECRET {'in the Mac Keychain, see the README' if IS_MAC else 'Windows environment variables'}, "
                               "from polymarket.us/developer) gives an instant live order book. "
                               f"Key found: {'YES' if eng.PM_AUTHED else 'no'}. Keys are never stored "
                               "in settings. Trading still needs 'Dry run' off AND 'Live execution' on.")
@@ -1341,11 +1361,12 @@ class SettingsDialog(QDialog):
                 ll.setOpenExternalLinks(True)
                 ll.setWordWrap(True)
                 form.addRow(ll)
-                how = QLabel("<b>From work (anywhere):</b> install free <b>Tailscale</b> on this PC and your phone "
+                how = QLabel("<b>From work (anywhere):</b> install free <b>Tailscale</b> on this computer and your phone "
                              "and sign in to the same account on both. Then use the Tailscale link.<br>"
                              "<b>At home on Wi-Fi:</b> the Wi-Fi link works without Tailscale.<br>"
                              "Keep the link private: its key is what lets a device see the page. "
-                             "If Windows asks to allow network access, choose <b>Private networks</b>.")
+                             + ("If your Mac asks to allow incoming connections, choose <b>Allow</b>." if IS_MAC else
+                                "If Windows asks to allow network access, choose <b>Private networks</b>."))
                 how.setWordWrap(True)
                 how.setObjectName("dim")
                 form.addRow(how)
@@ -1510,15 +1531,12 @@ class UpdateManager(QObject):
     def download(self, info):
         def go():
             try:
-                path = upd.download(info, Path(sys.executable).parent, APP_VERSION, self.progress.emit)
+                path = upd.download(info, upd.staging_dir(), APP_VERSION, self.progress.emit)
                 if upd.is_frozen():
                     try:
                         upd.self_test(path)
                     except upd.UpdateError:
-                        try:
-                            path.unlink()
-                        except OSError:
-                            pass
+                        upd.discard(path)
                         raise
                 self.downloaded.emit(info, str(path))
             except Exception as exc:  # noqa: BLE001
@@ -1781,6 +1799,8 @@ class MainWindow(QMainWindow):
         right.addWidget(ac, 1)
 
         # ---- 5M Poly AI tab
+        if IS_MAC and self.settings.get("FIVE_M_DIR") and not os.path.isabs(self.settings["FIVE_M_DIR"]):
+            self.settings["FIVE_M_DIR"] = ""      # a Windows path, from a copied settings.json
         self.five = five_m.FiveM(self.settings.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR)),
                                  on_call=self.on_5m_call, on_result=self.on_5m_result)
         self.five_panel = FiveMPanel(self)
@@ -2454,11 +2474,12 @@ class MainWindow(QMainWindow):
             event.ignore()
             self.hide()
             self.tray.showMessage(APP_NAME, "Still watching BTC in the background. "
-                                  "Right-click the tray icon to quit.",
+                                  + ("Press Cmd+Q to quit." if IS_MAC else "Right-click the tray icon to quit."),
                                   QSystemTrayIcon.MessageIcon.Information, 4000)
             return
         event.accept()
-        self.quit_app()
+        if not self.quitting:
+            self.quit_app()
 
     def quit_app(self):
         self.quitting = True
@@ -2478,6 +2499,21 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
 
+class MacApp(QApplication):
+    """Cmd+Q really quits (closing the window only hides it); clicking the Dock icon reopens it."""
+    win = None
+
+    def event(self, e):
+        if e.type() == QEvent.Type.Quit and self.win and not self.win.quitting:
+            self.win.quit_app()
+            return True
+        return super().event(e)
+
+    def on_state(self, state):
+        if state == Qt.ApplicationState.ApplicationActive and self.win.isHidden() and not self.win.quitting:
+            self.win.show_normal()
+
+
 def main():
     def excepthook(t, v, tb):
         import traceback
@@ -2489,9 +2525,12 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BTC15mCaller.App")
         except Exception:  # noqa: BLE001
             pass
-    app = QApplication(sys.argv)
+    app = MacApp(sys.argv) if IS_MAC else QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
+    if IS_MAC:
+        mac_support.setup_app(app)
+        mac_support.stay_awake()
     app.setStyleSheet(QSS)
     # one copy at a time: a second launch just brings the running window forward
     key = "BTC15mCaller-single-instance"
@@ -2515,6 +2554,9 @@ def main():
     server.listen(key)
     win = MainWindow()
     server.newConnection.connect(lambda: (server.nextPendingConnection(), win.show_normal()))
+    if IS_MAC:
+        app.win = win
+        app.applicationStateChanged.connect(app.on_state)
     win.show()
     sys.exit(app.exec())
 

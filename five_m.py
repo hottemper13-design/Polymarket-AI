@@ -8,11 +8,13 @@
 import csv
 import os
 import subprocess
+import sys
 import threading
 import time
 
 import requests
 
+MAC_APP = sys.platform == "darwin" and getattr(sys, "frozen", False)     # the 5M bot ships inside the Mac app
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 EXE_NAME = "5M Poly AI.exe"
 
@@ -58,7 +60,7 @@ class FiveM:
         return os.path.join(self.folder, EXE_NAME)
 
     def installed(self) -> bool:
-        return os.path.exists(self.exe()) or os.path.exists(os.path.join(self.folder, "btc5_call_bot.py"))
+        return MAC_APP or os.path.exists(self.exe()) or os.path.exists(os.path.join(self.folder, "btc5_call_bot.py"))
 
     # ---- the 5M call log (calls_5m.csv), for paper trading ----
     _settle_cache = (None, [])
@@ -127,13 +129,21 @@ class FiveM:
         """Start the 5M engine hidden (no window). Returns a short status message."""
         if self.ok:
             return "5M engine already running"
+        if MAC_APP:
+            try:
+                import mac_support
+                mac_support.install_5m(self.folder)
+            except OSError as e:
+                return f"Couldn't set up 5M: {e}"
         if not os.path.isdir(self.folder):
             return f"5M Poly AI folder not found: {self.folder}"
         exe = self.exe()
         try:
             log = open(os.path.join(self.folder, "bot_output_5m.log"), "a", buffering=1, encoding="utf-8")
             log.write("\n===== started by 15M Poly AI %s =====\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
-            if os.path.exists(exe):
+            if MAC_APP:
+                cmd = [sys.executable, "--engine", "--app"]
+            elif os.path.exists(exe):
                 cmd = [exe, "--engine", "--app"]
             elif os.path.exists(os.path.join(self.folder, "btc5_call_bot.py")):
                 import shutil
@@ -141,7 +151,7 @@ class FiveM:
                 cmd = [py, os.path.join(self.folder, "btc5_call_bot.py"), "--app", "--no-browser"]
             else:
                 return f"{EXE_NAME} not found in {self.folder}"
-            env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            env = dict(os.environ, PYTHONIOENCODING="utf-8", POLY5M_DIR=self.folder)
             self.started_proc = subprocess.Popen(cmd, cwd=self.folder, stdout=log, stderr=log,
                                                  stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, env=env)
             return "Starting the 5M engine…"

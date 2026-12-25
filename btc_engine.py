@@ -149,7 +149,10 @@ def _data_dir() -> str:
     """settings.json + the CSV log live next to the .exe (or next to this script)."""
     d = os.environ.get("BTC_CALLER_DATA_DIR")
     if not d:
-        if getattr(sys, "frozen", False):
+        if getattr(sys, "frozen", False) and sys.platform == "darwin":
+            import mac_support               # a Mac app can't keep its data next to itself
+            d = mac_support.data_dir_15m()
+        elif getattr(sys, "frozen", False):
             d = os.path.dirname(os.path.abspath(sys.executable))
         else:
             d = os.path.dirname(os.path.abspath(__file__))
@@ -200,6 +203,8 @@ def load_settings() -> list[str]:
             else:
                 notes.append(f"settings.json: {k}={v!r} has wrong type, keeping {default!r}")
     # "" means "this app's folder": never let a reload leave the log folder blank
+    if sys.platform == "darwin" and g.get("LOG_DIR") and not os.path.isabs(g["LOG_DIR"]):
+        g["LOG_DIR"] = ""                    # a Windows path, from a copied settings.json
     g["LOG_DIR"] = os.environ.get("PM_LOG_DIR") or g.get("LOG_DIR") or SCRIPT_DIR
     g["CSV_PATH"] = os.path.join(g["LOG_DIR"], "btc_15m_calls_log.csv")
     added = [k for k in SETTING_KEYS if k not in data]
