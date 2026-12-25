@@ -75,14 +75,10 @@ SERIES_SLUG = "btc-updown-15m"
 WINDOW_SEC = 900
 
 # Risk (live mode)
-MAX_RISK_PER_TRADE = 1.00      # USD max cost per trade
+MAX_RISK_PER_TRADE = 1.00      # USD per trade, fee included. The app sets this to the paper amount.
 MAX_DAILY_LOSS = 10.00         # USD; stop trading for the UTC day after this loss
 MAX_TRADES_PER_ROUND = 1
-TAKE_STRONG_WITH_MARKETABLE_LIMIT = True   # STRONG: limit at the ask (IOC). False -> post-only at bid.
-MAKER_ONLY_ORDERS_FOR_PRICED_IN = False    # Also rest post-only bids on HIGH-PROB/priced-in calls.
-# Polymarket US BUY_SHORT pricing convention. False = price is the NO contract price (e.g. 0.82).
-# If your account shows short orders priced in YES terms, set True (bot sends 1 - price).
-SHORT_PRICE_IN_LONG_TERMS = False
+LIVE_STRONG_ONLY = False       # The app sets this to match which calls paper takes.
 LONG_IS_UP = True              # LONG (Yes) instrument = "Up". Flip only if the market is inverted.
 
 # Timing gate
@@ -144,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.13.0"
+BOT_VERSION = "2.14.0"
 
 
 def _data_dir() -> str:
@@ -168,8 +164,7 @@ SETTINGS_PATH = os.path.join(SCRIPT_DIR, "settings.json")
 # never overwrite settings.json; new settings added in later versions are appended with defaults.
 SETTING_KEYS = [
     "DRY_RUN", "LIVE_EXECUTION", "MAX_RISK_PER_TRADE", "MAX_DAILY_LOSS", "MAX_TRADES_PER_ROUND",
-    "TAKE_STRONG_WITH_MARKETABLE_LIMIT", "MAKER_ONLY_ORDERS_FOR_PRICED_IN",
-    "SHORT_PRICE_IN_LONG_TERMS", "LONG_IS_UP", "EVAL_MAX_SEC_LEFT", "EVAL_MIN_SEC_LEFT",
+    "LIVE_STRONG_ONLY", "LONG_IS_UP", "EVAL_MAX_SEC_LEFT", "EVAL_MIN_SEC_LEFT",
     "MIN_P_WIN", "Z_MODEL", "VOL_LOOKBACK_SEC", "VOL_BAR_SEC", "MIN_VOL_SAMPLES_SEC",
     "SIGMA_FLOOR_BPS", "MAX_SIGMA_1M_BPS", "MAX_STRIKE_CROSSES_5M", "MAX_JUMP_15S_SIGMAS",
     "MIN_CUSHION_OFFICIAL", "MIN_CUSHION_ESTIMATED", "ESTIMATED_STRIKE_EXTRA_P",
@@ -233,7 +228,7 @@ CSV_FIELDS = [
     "model_prob", "ask_price", "net_edge", "decision", "direction", "signals",
     "skip_reason", "settlement_avg", "actual_outcome", "outcome_source", "result",
     "paper_pnl", "rolling_win_rate", "call_kind", "bid_at_call", "exit_bid", "exit_sec_left",
-    "auto_levels",
+    "auto_levels", "live_sent", "live_qty", "live_px", "live_pnl",
 ]
 
 
@@ -810,30 +805,27 @@ class PolyUS:
             return None
 
     # ---- orders (live mode only) ----
-    def place_limit(self, slug: str, direction: str, price: float, qty: int,
-                    post_only: bool) -> Optional[str]:
+    def place_limit(self, slug: str, direction: str, price: float, qty: float) -> Optional[str]:
+        """Buy at `price` or better right now; whatever can't fill is cancelled (IOC)."""
         buy_long = (direction == "UP") == LONG_IS_UP
-        send_px = price
-        if not buy_long and SHORT_PRICE_IN_LONG_TERMS:
-            send_px = 1.0 - price
+        # Polymarket US order docs: price.value is always the YES price, also when buying NO
+        send_px = price if buy_long else 1.0 - price
         params = {
             "marketSlug": slug,
             "intent": "ORDER_INTENT_BUY_LONG" if buy_long else "ORDER_INTENT_BUY_SHORT",
             "type": "ORDER_TYPE_LIMIT",
             "price": {"value": f"{send_px:.2f}", "currency": "USD"},
-            "quantity": int(qty),
-            "tif": "TIME_IN_FORCE_GOOD_TILL_CANCEL" if post_only else "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL",
+            "quantity": round(qty, 2),
+            "tif": "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL",
             "manualOrderIndicator": "MANUAL_ORDER_INDICATOR_AUTOMATIC",
         }
-        if post_only:
-            params["participateDontInitiate"] = True
         r = self.client.orders.create(params)
         return (r or {}).get("id")
 
-    def order_fill(self, order_id: str) -> tuple[int, Optional[float], str]:
+    def order_fill(self, order_id: str) -> tuple[float, Optional[float], str]:
         try:
             o = dget(self.client.orders.retrieve(order_id), "order", default={}) or {}
-            return int(to_float(o.get("cumQuantity")) or 0), to_float(o.get("avgPx")), str(o.get("state") or "")
+            return to_float(o.get("cumQuantity")) or 0.0, to_float(o.get("avgPx")), str(o.get("state") or "")
         except Exception:
             return 0, None, ""
 
@@ -872,7 +864,10 @@ class Round:
     advisor: str = ""
     trades: int = 0
     order_id: Optional[str] = None
-    fill_qty: int = 0
+    order_ts: float = 0.0
+    fill_checked: float = 0.0
+    live_sent: bool = False
+    fill_qty: float = 0.0
     fill_px: Optional[float] = None
     finalized: bool = False
     disc_task: Any = None
@@ -894,12 +889,13 @@ class Stats:
         self.losses = 0
         self.paper_pnl = 0.0
         self.day = datetime.now(timezone.utc).date()
-        self.day_pnl = 0.0          # live realized (or paper if dry-run) for daily stop
+        self.day_pnl = 0.0          # paper
+        self.live_day = 0.0         # real trades only, for the daily loss stop
 
     def roll_day(self) -> None:
         d = datetime.now(timezone.utc).date()
         if d != self.day:
-            self.day, self.day_pnl = d, 0.0
+            self.day, self.day_pnl, self.live_day = d, 0.0, 0.0
 
     @property
     def win_rate(self) -> Optional[float]:
@@ -1421,28 +1417,30 @@ async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -
     if outcome is None and synth_avg is not None and rd.strike is not None:
         outcome, source = ("UP" if synth_avg >= rd.strike else "DOWN"), "SYNTHETIC"
 
-    result, pnl = "", 0.0
+    if rd.order_id:
+        await check_fill(rd, pm, cancel_rest=True)              # last chance to confirm the fill
+    result, pnl, live_pnl = "", 0.0, 0.0
     if rd.call_dir and outcome:
         won = rd.call_dir == outcome
         result = "WIN" if won else "LOSS"
         stats.wins += won
         stats.losses += (not won)
         ask = rd.call_snapshot.get("ask_price") or 0.0
+        q = live_check.size_for(ask, MAX_RISK_PER_TRADE) if ask > 0 else 0.0
+        pnl = (q if won else 0.0) - q * ask - taker_fee(ask, q)
         if rd.fill_qty > 0 and rd.fill_px is not None:                 # real fill
             q, px = rd.fill_qty, rd.fill_px
-        else:                                                          # paper: $1 at the ask
-            q = int(MAX_RISK_PER_TRADE // ask) if ask > 0 else 0
-            px = ask
-        fee = taker_fee(px, q) if rd.call_kind == "STRONG" else 0.0
-        pnl = (q * (1 - px) if won else -q * px) - fee
+            live_pnl = (q if won else 0.0) - q * px - taker_fee(px, q)
         stats.paper_pnl += pnl
         stats.roll_day()
         stats.day_pnl += pnl
+        stats.live_day += live_pnl
+        real = "" if not rd.live_sent else (f"  |  real {live_pnl:+.2f}" if rd.fill_qty > 0 else "  |  real order didn't fill")
         wr = stats.win_rate or 0.0
         log(f"RESULT {rd.slug}: called {rd.call_dir}, settled {outcome} [{source}] -> {result} "
-            f"pnl={pnl:+.2f}  winrate={wr:.1%}")
+            f"paper {pnl:+.2f}{real}  winrate={wr:.1%}")
         notify("result", f"{result}: {rd.call_dir} call settled {outcome}",
-               f"P&L {pnl:+.2f}  |  W/L {stats.wins}/{stats.losses}  ({wr:.0%})")
+               f"Paper {pnl:+.2f}{real}  |  W/L {stats.wins}/{stats.losses}  ({wr:.0%})")
 
     snap = rd.call_snapshot
     row = {
@@ -1459,7 +1457,10 @@ async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -
         "rolling_win_rate": f"{stats.win_rate:.4f}" if stats.win_rate is not None else "",
         "call_kind": rd.call_kind or "", "bid_at_call": snap.get("bid_at_call", ""),
         "exit_bid": snap.get("exit_bid", ""), "exit_sec_left": snap.get("exit_sec_left", ""),
-        "auto_levels": snap.get("auto_levels", ""),
+        "auto_levels": snap.get("auto_levels", ""), "live_sent": "1" if rd.live_sent else "",
+        "live_qty": rd.fill_qty if rd.live_sent else "",
+        "live_px": rd.fill_px if rd.fill_qty > 0 and rd.fill_px is not None else "",
+        "live_pnl": round(live_pnl, 4) if rd.live_sent and result else "",
     }
     write_csv(row)
     HISTORY.append(row)
@@ -1470,7 +1471,7 @@ async def resolve_round(rd: Round, feeds: SpotFeeds, pm: PolyUS, stats: Stats) -
 # LIVE EXECUTION
 # =============================================================================
 def check_auto_fill(rd: Round) -> None:
-    """One second after a call: what was really for sale at our price (paper vs live comparison)."""
+    """One second after a call: what was really for sale at our price (live test run)."""
     snap, bk = rd.call_snapshot, rd.book
     if "auto_levels" in snap or bk is None or not snap.get("call_ts"):
         return
@@ -1492,42 +1493,56 @@ async def maybe_trade(rd: Round, pm: PolyUS, stats: Stats) -> None:
         rd.trades = MAX_TRADES_PER_ROUND
         return
     stats.roll_day()
-    if stats.day_pnl <= -MAX_DAILY_LOSS:
-        log(f"LIVE: daily loss limit hit ({stats.day_pnl:.2f}) - no new trades today")
+    if stats.live_day <= -MAX_DAILY_LOSS:
+        log(f"LIVE: daily loss limit hit ({stats.live_day:.2f}) - no new trades today")
         rd.trades = MAX_TRADES_PER_ROUND
         return
     snap = rd.call_snapshot
-    if rd.call_kind == "STRONG" and TAKE_STRONG_WITH_MARKETABLE_LIMIT:
-        px, post_only = snap["ask_price"], False
-    elif rd.call_kind == "STRONG" or MAKER_ONLY_ORDERS_FOR_PRICED_IN:
-        px, post_only = snap.get("bid_at_call"), True
-    else:
+    if LIVE_STRONG_ONLY and rd.call_kind != "STRONG":
         rd.trades = MAX_TRADES_PER_ROUND
         return
+    px = snap.get("ask_price")
     if px is None or not (0.01 <= px <= 0.99):
         log("LIVE: no valid price for order")
         rd.trades = MAX_TRADES_PER_ROUND
         return
-    cost_per = px + (taker_fee(px) if not post_only else 0.0)
-    qty = int(MAX_RISK_PER_TRADE // cost_per)
+    qty = live_check.size_for(px, MAX_RISK_PER_TRADE)
     rd.trades += 1
-    if qty < 1:
-        log(f"LIVE: ${MAX_RISK_PER_TRADE:.2f} buys < 1 contract at {px:.2f} - skipped")
+    if qty < 0.01:
+        log(f"LIVE: ${MAX_RISK_PER_TRADE:.2f} is too little at {px:.2f} - skipped")
         return
+    rd.live_sent, rd.order_ts = True, now()
     try:
-        oid = await asyncio.to_thread(pm.place_limit, rd.slug, rd.call_dir, px, qty, post_only)
+        oid = await asyncio.to_thread(pm.place_limit, rd.slug, rd.call_dir, px, qty)
         rd.order_id = oid
-        log(f"LIVE ORDER {'POST-ONLY' if post_only else 'IOC'} BUY {rd.call_dir} {qty} @ {px:.2f} id={oid}")
+        log(f"LIVE ORDER BUY {rd.call_dir} {qty:g} @ {px:.2f} id={oid}")
     except Exception as e:
         log(f"LIVE ORDER FAILED: {type(e).__name__}: {str(e)[:120]}")
+
+
+def fill_price(direction: str, raw: Optional[float], limit: float) -> float:
+    """Average fill as a price for our side. avgPx isn't documented for NO orders, so accept
+    whichever reading fits a buy that can never cost more than its limit."""
+    if raw is None:
+        return limit
+    if (direction == "UP") == LONG_IS_UP:
+        return raw
+    ok = [p for p in (1.0 - raw, raw) if p <= limit + 0.0051]
+    return min(ok, key=lambda p: limit - p) if ok else limit
 
 
 async def check_fill(rd: Round, pm: PolyUS, cancel_rest: bool) -> None:
     if not rd.order_id:
         return
-    q, px, state = await asyncio.to_thread(pm.order_fill, rd.order_id)
+    oid, rd.fill_checked = rd.order_id, now()
+    q, px, state = await asyncio.to_thread(pm.order_fill, oid)
     if q:
-        rd.fill_qty, rd.fill_px = q, px if px is not None else rd.call_snapshot.get("ask_price")
+        rd.fill_qty, rd.fill_px = q, fill_price(rd.call_dir, px, rd.call_snapshot.get("ask_price"))
+    if state in ("ORDER_STATE_FILLED", "ORDER_STATE_CANCELED", "ORDER_STATE_EXPIRED", "ORDER_STATE_REJECTED"):
+        log(f"LIVE: bought {q:g} {rd.call_dir} @ {rd.fill_px:.2f} (avgPx {px})" if q
+            else f"LIVE: order didn't fill ({state[12:].lower()})")
+        rd.order_id = None
+        return
     if cancel_rest and state in ("ORDER_STATE_NEW", "ORDER_STATE_PARTIALLY_FILLED"):
         await asyncio.to_thread(pm.cancel, rd.order_id, rd.slug)
         log(f"LIVE: cancelled unfilled remainder of {rd.order_id} (filled {q})")
@@ -1842,8 +1857,8 @@ async def engine(feeds: SpotFeeds, pm: PolyUS, stats: Stats, bs: Optional[BookSt
                     advise(rd, feeds, sec_left)
                     await maybe_trade(rd, pm, stats)
                     check_auto_fill(rd)
-                    if rd.order_id and sec_left <= 60:
-                        await check_fill(rd, pm, cancel_rest=True)
+                    if rd.order_id and now() - rd.order_ts >= 1 and now() - rd.fill_checked >= 3:
+                        await check_fill(rd, pm, cancel_rest=sec_left <= 60)
             finally:
                 try:
                     SNAPSHOT = build_snapshot(rd, feeds, stats, rd.w_end - now())
@@ -1884,6 +1899,7 @@ def restore_stats(stats: "Stats") -> None:
             stats.paper_pnl += pnl
             if str(r.get("timestamp", "")).startswith(today):
                 stats.day_pnl += pnl
+                stats.live_day += to_float(r.get("live_pnl")) or 0.0
 
 
 async def main() -> None:

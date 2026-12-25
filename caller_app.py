@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.13.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.14.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -153,7 +153,7 @@ APP_DEFAULTS = {
     "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
     "PHONE_ENABLED": True, "PHONE_PORT": 8792, "PHONE_TOKEN": "",
     "FIVE_M_ENABLED": True, "FIVE_M_DIR": "", "FIVE_M_AUTOSTART": True, "ALERT_5M": True,
-    "PAPER5_BANKROLL": 100.0, "PAPER5_STAKE": 10.0, "PAPER5_START": "",
+    "PAPER5_BANKROLL": 100.0, "PAPER5_STAKE": 10.0, "PAPER5_START": "", "LIVE5_DAILY_LOSS": 10.0,
 }
 
 
@@ -178,6 +178,10 @@ def read_settings() -> dict:
         d["MAX_ENTRY_PRICE"] = 0.99
         d["SETTINGS_REV"] = 3
         changed = True
+    if int(d.get("SETTINGS_REV") or 0) < 4:      # v2.14: live copies paper's calls and amount, so ask again first
+        d["DRY_RUN"], d["LIVE_EXECUTION"] = True, False
+        d["SETTINGS_REV"] = 4
+        changed = True
     if not d.get("PHONE_TOKEN"):
         d["PHONE_TOKEN"] = secrets.token_urlsafe(9)
         changed = True
@@ -188,12 +192,22 @@ def read_settings() -> dict:
         if k not in d:
             d[k] = getattr(eng, k)
             changed = True
+    if copy_paper(dict(d)) != d:
+        changed = True
     if changed:
         write_settings(d)
     return d
 
 
+def copy_paper(d: dict) -> dict:
+    """Live trading uses paper's amount and paper's choice of calls."""
+    d["MAX_RISK_PER_TRADE"] = float(d.get("PAPER_STAKE") or 10)
+    d["LIVE_STRONG_ONLY"] = str(d.get("PAPER_TAKE", "")).startswith("STRONG")
+    return d
+
+
 def write_settings(d: dict) -> None:
+    copy_paper(d)
     tmp = eng.SETTINGS_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=2)
@@ -333,6 +347,8 @@ def paper_results(rows, st, open_call=None, open_bid=None):
         equity.append(bal)
         trades.append({"t": r.get("timestamp", ""), "dir": r["direction"], "qty": qty, "ask": ask,
                        "result_won": won, "levels": r.get("auto_levels") or "",
+                       "real": (eng.to_float(r.get("live_qty")) or 0.0, eng.to_float(r.get("live_pnl")) or 0.0)
+                       if r.get("live_sent") == "1" else None,
                        "cost": cost, "pnl": pnl, "how": how, "won": pnl > 0})
     wins = [t["pnl"] for t in trades if t["pnl"] > 0]
     losses = [t["pnl"] for t in trades if t["pnl"] <= 0]
@@ -376,16 +392,15 @@ def paper5_results(settles, st, open_call=None, open_bid=None):
         if qty <= 0:
             continue
         win = str(r.get("win")) == "1"
-        if r.get("mode") in (None, "", "CALL_ONLY"):
-            pnl = qty * ((1.0 if win else 0.0) - entry - eng.taker_fee(entry))   # Polymarket's real fee
-        else:
-            pnl = pnl1 / q0 * qty                                                # a real trade: use its result
+        pnl = qty * ((1.0 if win else 0.0) - entry - eng.taker_fee(entry))       # Polymarket's real fee
+        mode = r.get("mode")
+        real = (q0, pnl1) if mode == "LIVE_TRADE" else (0.0, 0.0) if mode == "LIVE_SKIPPED" else None
         bal += pnl
         peak = max(peak, bal)
         max_dd = max(max_dd, peak - bal)
         equity.append(bal)
         trades.append({"t": r.get("ts_utc", ""), "dir": r.get("side", ""), "pnl": pnl, "won": win,
-                       "id": r.get("call_id")})
+                       "id": r.get("call_id"), "ask": entry, "real": real})
     wins = [t["pnl"] for t in trades if t["won"]]
     losses = [t["pnl"] for t in trades if not t["won"]]
     out = {"start": bank, "balance": bal, "pnl": bal - bank, "roi": (bal - bank) / bank if bank else 0,
@@ -659,7 +674,7 @@ class StakeBox(QDoubleSpinBox):
         self.setSuffix(" per trade")
         self.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         self.setKeyboardTracking(False)           # apply when you stop typing / press Enter
-        self.setToolTip("How much each paper trade uses (fee included). Changes recalculate all past calls.")
+        self.setToolTip("How much each paper and live trade uses (fee included). Changes recalculate all past calls.")
         self.setStyleSheet(f"QDoubleSpinBox {{ background:{PANEL2}; border:none; border-radius:7px; "
                            f"padding:5px 8px; font-weight:600; min-width:96px; }}")
         self.setValue(float(win.settings.get(key) or 10))
@@ -669,11 +684,21 @@ class StakeBox(QDoubleSpinBox):
         st = self.win.settings
         if abs(float(st.get(self.key) or 0) - v) < 1e-9:
             return
+        five = self.key == "PAPER5_STAKE"
+        live = self.win.live5() if five else self.win.live15()
+        if live:
+            loss = float(st.get("LIVE5_DAILY_LOSS" if five else "MAX_DAILY_LOSS") or 10)
+            if not real_money_ok(self.win, v, loss, "5-minute" if five else "15-minute"):
+                self.clearFocus()
+                self.sync()
+                return
         st[self.key] = float(v)
         try:
             write_settings(st)
         except OSError as e:
             log_error(f"stake save: {e}")
+        if five:
+            self.win.sync_5m_amount(confirm=live)
 
     def sync(self):
         v = float(self.win.settings.get(self.key) or 10)
@@ -915,15 +940,20 @@ def paper_card(page, stake, on_reset, title):
     line.setFixedHeight(1)
     line.setStyleSheet(f"background:{LINE};")
     card.lay.addWidget(line)
-    card.lay.addWidget(lbl("If the AI traded these live", "cardTitle"))
-    page.c_paper, page.c_auto, page.c_diff = StatBox("Paper", 18), StatBox("Live automated", 18), StatBox("Difference", 18)
+    h4 = QHBoxLayout()
+    h4.addWidget(lbl("Live trading", "cardTitle"))
+    h4.addStretch()
+    page.l_tag = lbl("Test run", css=f"color:{DIM};font-size:9pt;")
+    h4.addWidget(page.l_tag)
+    card.lay.addLayout(h4)
+    page.l_pnl, page.l_n, page.l_miss = StatBox("Profit / loss", 18), StatBox("Won / lost", 18), StatBox("Not filled", 18)
     r4 = QHBoxLayout()
     r4.setSpacing(16)
-    for b in (page.c_paper, page.c_auto, page.c_diff):
+    for b in (page.l_pnl, page.l_n, page.l_miss):
         r4.addWidget(b, 1)
     card.lay.addLayout(r4)
-    page.c_note = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
-    card.lay.addWidget(page.c_note)
+    page.l_note = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
+    card.lay.addWidget(page.l_note)
     more = QWidget()
     mv = QVBoxLayout(more)
     mv.setContentsMargins(0, 4, 0, 0)
@@ -944,27 +974,47 @@ def paper_card(page, stake, on_reset, title):
     return card, [more]
 
 
-def compare_note(c):
+def live_note(c):
+    if c["real"]:
+        if not c["n"]:
+            return "Live trading is on. Real results show up after the first trade settles."
+        return "Real trades: same calls and amount as paper."
     if not c["n"]:
-        return "Starts with the next call. It checks the real order book to see what would have filled."
-    bits = [f"{c['filled']} filled"] + ([f"{c['partial']} partly filled"] if c["partial"] else []) + [f"{c['missed']} missed"]
-    return f"Same {c['n']} call{'s' if c['n'] != 1 else ''} on both sides: " + ", ".join(bits) + ". No real orders."
+        return "Live trading is off, so this is a test run with no real money. It starts with the next call."
+    part = f" {c['partial']} filled only partly." if c["partial"] else ""
+    return f"Live trading is off: a test run with no real money, over the last {c['n']} call{'s' if c['n'] != 1 else ''}.{part}"
 
 
-def show_compare(page, c):
-    money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
-    for box, v in ((page.c_paper, c["paper"]), (page.c_auto, c["auto"]), (page.c_diff, c["auto"] - c["paper"])):
-        box.set(money(v) if c["n"] else "--", (UP if v >= 0 else DOWN) if c["n"] else None, 18)
-    page.c_note.setText(compare_note(c))
+def show_live(page, c):
+    page.l_pnl.set(f"{'+' if c['pnl'] >= 0 else '-'}${abs(c['pnl']):,.2f}" if c["n"] else "--",
+                   (UP if c["pnl"] >= 0 else DOWN) if c["n"] else None, 18)
+    page.l_n.set(f"{c['wins']} / {c['losses']}" if c["n"] else "--", None, 18)
+    page.l_miss.set(str(c["missed"]) if c["n"] else "--", None, 18)
+    page.l_tag.setText("Real money" if c["real"] else "Test run")
+    page.l_tag.setStyleSheet(f"color:{DOWN if c['real'] else DIM};font-size:9pt;")
+    page.l_note.setText(live_note(c))
 
 
-def compare_all(kind, rows, st, checks=None):
-    """Paper vs live-automated profit over the same measured calls, whatever the paper balance is."""
-    big = {**st, "PAPER_BANKROLL": 1e9, "PAPER5_BANKROLL": 1e9}
+def live_results(kind, rows, st, is_live, checks=None):
+    """Live trading's own profit: real trades while live is on, otherwise the test run."""
     if kind == 15:
-        tr = paper_results(rows, big)["trades"]
-        return live_check.compare_15m([{**t, "won": t["result_won"]} for t in tr], float(st.get("PAPER_STAKE") or 10))
-    return live_check.compare_5m(paper5_results(rows, big)["trades"], checks or {}, float(st.get("PAPER5_STAKE") or 10))
+        tr = [{**t, "won": t["result_won"]} for t in paper_results(rows, {**st, "PAPER_BANKROLL": 1e9})["trades"]]
+        stake = float(st.get("PAPER_STAKE") or 10)
+    else:
+        tr = paper5_results(rows, {**st, "PAPER5_BANKROLL": 1e9})["trades"]
+        tr = [{**t, "levels": ((checks or {}).get(t["id"]) or {}).get("levels")} for t in tr]
+        stake = float(st.get("PAPER5_STAKE") or 10)
+    if is_live:
+        return live_check.real_run([{**t, "got": t["real"][0], "pnl": t["real"][1]} for t in tr if t["real"]])
+    return live_check.test_run(tr, stake)
+
+
+def real_money_ok(parent, amount, loss, what="15-minute"):
+    """Ask before a change that makes real orders bigger."""
+    return QMessageBox.question(
+        parent, APP_NAME, f"Live trading is ON for the {what} bot.\n\nEach real order will use up to ${amount:,.2f}. "
+        f"It stops for the day once real losses reach ${loss:,.2f}, so one trade can lose more than that if the "
+        "amount is bigger.\n\nUse this amount with real money?") == QMessageBox.StandardButton.Yes
 
 
 def log_box():
@@ -1070,7 +1120,8 @@ class FiveMPanel(QWidget):
             bid = (sides.get(open_call.get("side")) or {}).get("bid")
         r = paper5_results(self.win.five.settles(), st, open_call, bid)
         self.last = r
-        show_compare(self, compare_all(5, self.win.five.settles(), st, self.win.five.follow.done))
+        show_live(self, live_results(5, self.win.five.settles(), st, self.win.live5(), self.win.five.follow.done))
+        self.win.sync_5m_amount()
         money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
         self.p_bal.set(f"${r['balance']:,.2f}", None, 26)
         self.p_pnl.set(money(r["pnl"]), UP if r["pnl"] >= 0 else DOWN, 18)
@@ -1240,12 +1291,8 @@ SPEC = {
     ],
     "Trading": [
         ("DRY_RUN", "Dry run - signals only, never trade", "bool", None),
-        ("LIVE_EXECUTION", "Live execution - place real limit orders", "bool", None),
-        ("MAX_RISK_PER_TRADE", "Max $ per trade", "float", (0.1, 100, 0.5, 2)),
-        ("MAX_DAILY_LOSS", "Daily loss stop ($)", "float", (1, 1000, 1, 2)),
-        ("TAKE_STRONG_WITH_MARKETABLE_LIMIT", "STRONG calls: buy at the ask (limit, IOC)", "bool", None),
-        ("MAKER_ONLY_ORDERS_FOR_PRICED_IN", "Priced-in calls: rest a post-only bid", "bool", None),
-        ("SHORT_PRICE_IN_LONG_TERMS", "Down orders priced in Yes terms", "bool", None),
+        ("LIVE_EXECUTION", "Live execution - place real orders", "bool", None),
+        ("MAX_DAILY_LOSS", "Daily loss stop, real money only ($)", "float", (1, 100_000, 5, 2)),
         ("LONG_IS_UP", "Yes (long) contract = Up", "bool", None),
     ],
     "Alerts": [
@@ -1263,7 +1310,7 @@ SPEC = {
     ],
     "Paper": [
         ("PAPER_BANKROLL", "Starting balance ($)", "float", (1, 1_000_000, 50, 2)),
-        ("PAPER_STAKE", "Amount per call ($, includes fee)", "float", (1, 100_000, 5, 2)),
+        ("PAPER_STAKE", "Amount per call, paper and live ($, includes fee)", "float", (1, 100_000, 5, 2)),
         ("PAPER_TAKE", "Which calls to take", "choice", ["all calls", "STRONG only"]),
         ("PAPER_EXITS", "How to exit", "choice", ["hold to settlement", "follow EXIT EARLY advice"]),
     ],
@@ -1277,7 +1324,8 @@ SPEC = {
         ("ALERT_5M", f"Alert on 5M calls (sound, {'Mac' if IS_MAC else 'Windows'}, phone)", "bool", None),
         ("FIVE_M_DIR", "5M Poly AI folder (blank = the built-in one)" if IS_MAC else "5M Poly AI folder (blank = Documents\\Trading\\5M Poly AI)", "str", None),
         ("PAPER5_BANKROLL", "5M paper: starting balance ($)", "float", (1, 1_000_000, 50, 2)),
-        ("PAPER5_STAKE", "5M paper: amount per call ($, includes fee)", "float", (1, 100_000, 5, 2)),
+        ("PAPER5_STAKE", "5M amount per call, paper and live ($, includes fee)", "float", (1, 100_000, 5, 2)),
+        ("LIVE5_DAILY_LOSS", "5M daily loss stop, real money only ($)", "float", (1, 100_000, 5, 2)),
     ],
     "App": [
         ("CHECK_UPDATES", "Check GitHub for updates", "bool", None),
@@ -1329,7 +1377,9 @@ class SettingsDialog(QDialog):
                 note = QLabel(f"API key (PM_US_KEY + PM_US_SECRET {'in the Mac Keychain, see the README' if IS_MAC else 'Windows environment variables'}, "
                               "from polymarket.us/developer) gives an instant live order book. "
                               f"Key found: {'YES' if eng.PM_AUTHED else 'no'}. Keys are never stored "
-                              "in settings. Trading still needs 'Dry run' off AND 'Live execution' on.")
+                              "in settings. Trading still needs 'Dry run' off AND 'Live execution' on. "
+                              "Live trades copy paper: same calls and amount (Paper tab), bought at the "
+                              "call price or skipped, held to the end.")
                 note.setWordWrap(True)
                 note.setObjectName("dim")
                 form.addRow(note)
@@ -1465,15 +1515,30 @@ class SettingsDialog(QDialog):
             problems.append("Update source must look like owner/repo.")
         if not v["NTFY_SERVER"].startswith("https://"):
             problems.append("ntfy server must start with https://")
+        live = not v["DRY_RUN"] and v["LIVE_EXECUTION"]
+        if live and str(v["PAPER_EXITS"]).startswith("follow"):
+            problems.append("Live trading holds every trade to the end. Set Paper > How to exit to 'hold to settlement' "
+                            "so live and paper match.")
         if problems:
             QMessageBox.warning(self, APP_NAME, "\n".join(problems))
             return
-        going_live = (not v["DRY_RUN"] and v["LIVE_EXECUTION"] and
-                      not (not self.settings.get("DRY_RUN") and self.settings.get("LIVE_EXECUTION")))
+        was_live = not self.settings.get("DRY_RUN") and self.settings.get("LIVE_EXECUTION")
+        going_live = live and not was_live
+        changed = lambda *ks: any(v[k] != self.settings.get(k) for k in ks)
+        if live and was_live and changed("PAPER_STAKE", "PAPER_TAKE", "MAX_DAILY_LOSS"):
+            if not real_money_ok(self, v["PAPER_STAKE"], v["MAX_DAILY_LOSS"]):
+                return
+        self.confirm5 = False
+        if self.parent() and self.parent().live5() and changed("PAPER5_STAKE", "LIVE5_DAILY_LOSS"):
+            if not real_money_ok(self, v["PAPER5_STAKE"], v["LIVE5_DAILY_LOSS"], "5-minute"):
+                return
+            self.confirm5 = True
         if going_live:
             msg = (f"Turn on LIVE trading?\n\nThe app will place real orders on Polymarket US: "
-                   f"up to ${v['MAX_RISK_PER_TRADE']:.2f} per trade, one per round, and it stops "
-                   f"for the day after a ${v['MAX_DAILY_LOSS']:.2f} loss.")
+                   f"up to ${v['PAPER_STAKE']:,.2f} per trade, on {v['PAPER_TAKE']}, one per round. It stops "
+                   f"for the day once real losses reach ${v['MAX_DAILY_LOSS']:,.2f}, so one trade can lose more "
+                   "than that if the amount is bigger.\n\nNo real order has been tested yet. Starting with $1 per "
+                   "trade is the safest way to check it.")
             if not eng.PM_AUTHED:
                 msg += ("\n\nNo API keys were found (PM_US_KEY / PM_US_SECRET), so no orders "
                         "will be sent until you add them and restart the app.")
@@ -1679,7 +1744,7 @@ class MainWindow(QMainWindow):
             self.settings["FIVE_M_DIR"] = ""      # a Windows path, from a copied settings.json
         self.five = five_m.FiveM(self.settings.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR)),
                                  on_call=self.on_5m_call, on_result=self.on_5m_result)
-        self.five.follow = live_check.Follow5M(str(DATA_DIR / "live_check_5m.csv"))
+        self.five.follow = live_check.Follow5M(str(DATA_DIR / "live_test_5m.csv"))
         self.five_panel = FiveMPanel(self)
         self.stack.addWidget(self.five_panel)
         self.five_autostarted = 0.0
@@ -1877,6 +1942,29 @@ class MainWindow(QMainWindow):
             self.tray.setToolTip(f"15M Poly AI\n{head}  ·  {int(sec_left)//60}:{int(sec_left)%60:02d} left")
         self.maybe_auto_install(s, sec_left)
 
+    # ---------- live trading (follows paper) ----------
+    def live15(self):
+        return not self.settings.get("DRY_RUN", True) and bool(self.settings.get("LIVE_EXECUTION"))
+
+    def live5(self):
+        return (self.five.state or {}).get("mode") == "LIVE_TRADE"
+
+    def sync_5m_amount(self, confirm=False):
+        """Give the 5M bot paper's amount. While 5M is live it refuses a raise unless confirmed."""
+        s = self.five.state or {}
+        cfg, now = s.get("settings") or {}, time.time()
+        stake, loss = float(self.settings.get("PAPER5_STAKE") or 10), float(self.settings.get("LIVE5_DAILY_LOSS") or 10)
+        same = abs((cfg.get("MAX_RISK_PER_TRADE") or 0) - stake) < 1e-6 and abs((cfg.get("DAILY_LOSS_LIMIT") or 0) + loss) < 1e-6
+        try:
+            new_enough = int(str(s.get("version") or "v0").lstrip("v").split(".")[0]) >= 3
+        except ValueError:
+            new_enough = False
+        if not self.five.ok or not cfg or same or not new_enough or (not confirm and now < getattr(self, "_sync5_next", 0)):
+            return
+        self._sync5_next = now + 15
+        body = {"stake": stake, "daily_loss": loss, **({"confirm": "LIVE"} if confirm else {})}
+        threading.Thread(target=self.five.post, args=("/api/stake", body), daemon=True).start()
+
     def refresh_paper(self, s):
         st = self.settings
         bk = s.get("book") or {}
@@ -1890,8 +1978,8 @@ class MainWindow(QMainWindow):
                 open_bid = round(1 - bk["ask"], 4)
         r = paper_results(list(eng.HISTORY), st, open_call, open_bid)
         self.last_paper = r
-        self.last_compare = compare_all(15, list(eng.HISTORY), st)
-        show_compare(self, self.last_compare)
+        self.last_live = live_results(15, list(eng.HISTORY), st, self.live15())
+        show_live(self, self.last_live)
         money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
         self.p_bal.set(f"${r['balance']:,.2f}", None, 26)
         self.p_pnl.set(money(r["pnl"]), UP if r["pnl"] >= 0 else DOWN, 18)
@@ -2033,7 +2121,7 @@ class MainWindow(QMainWindow):
             "advisor": s.get("advisor") or "", "p_up": eng.phi(z) if z is not None else None,
             "spot": s.get("spot"), "strike": s.get("strike"), "strike_type": s.get("strike_type"),
             "gates": s.get("gates"), "book": s.get("book"), "book_live": s.get("book_live"),
-            "paper": self.paper_for_phone(pr, st.get("PAPER_STAKE"), getattr(self, "last_compare", None)),
+            "paper": self.paper_for_phone(pr, st.get("PAPER_STAKE"), getattr(self, "last_live", None)),
             "window_short": f"{t(s['w_start'])} – {t(s['w_end'])}" if s.get("w_start") else "",
             "sigma": s.get("sigma_1m"), "z": z, "signals": s.get("signals"), "headsup": s.get("headsup") or "",
             "call": ({"dir": s.get("call_dir"), "kind": s.get("call_kind"), **{k: (s.get("call") or {}).get(k)
@@ -2046,7 +2134,7 @@ class MainWindow(QMainWindow):
         }
 
     @staticmethod
-    def paper_for_phone(pr, stake, cmp=None):
+    def paper_for_phone(pr, stake, live=None):
         pr = pr or {}
         eq = pr.get("equity") or []
         if len(eq) > 80:                                  # keep the phone payload small
@@ -2054,7 +2142,7 @@ class MainWindow(QMainWindow):
             eq = [eq[int(i * step)] for i in range(80)] + [eq[-1]]
         return {k: pr.get(k) for k in ("balance", "pnl", "roi", "n", "wins", "losses", "max_dd", "open")} | \
             {"equity": eq, "stake": float(stake or 0),
-             "cmp": {**cmp, "note": compare_note(cmp)} if cmp else None}
+             "live": {**live, "note": live_note(live)} if live else None}
 
     def five_summary(self):
         f = self.five
@@ -2072,9 +2160,9 @@ class MainWindow(QMainWindow):
             bid = (sides.get(open_call.get("side")) or {}).get("bid")
         try:
             pr = paper5_results(f.settles(), self.settings, open_call, bid)
-            cmp5 = compare_all(5, f.settles(), self.settings, f.follow.done)
+            live5 = live_results(5, f.settles(), self.settings, self.live5(), f.follow.done)
         except Exception:  # noqa: BLE001
-            pr, cmp5 = {}, None
+            pr, live5 = {}, None
         tt = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
         cfg = s.get("settings") or {}
         side = lambda k: {x: (sides.get(k) or {}).get(x) for x in ("ask", "bid", "edge", "p", "fee", "persist")}
@@ -2103,7 +2191,7 @@ class MainWindow(QMainWindow):
                                                   "PERSIST_SECONDS")},
                 "wins": sess.get("wins"), "losses": sess.get("losses"), "day_pnl": s.get("day_pnl"),
                 "session_pnl": sess.get("pnl"), "mode": s.get("mode"), "version": s.get("version"),
-                "paper": self.paper_for_phone(pr, self.settings.get("PAPER5_STAKE"), cmp5),
+                "paper": self.paper_for_phone(pr, self.settings.get("PAPER5_STAKE"), live5),
                 "feeds": [{"name": fd.get("name", "").capitalize(), "price": fd.get("mid"), "healthy": fd.get("healthy")}
                           for fd in (live.get("feeds") or [])],
                 "events": [{"t": datetime.fromtimestamp(e.get("t", 0)).strftime("%H:%M:%S"), "x": e.get("text", ""),
@@ -2236,6 +2324,7 @@ class MainWindow(QMainWindow):
                 old = (self.phone.port if self.phone else None)
                 write_settings(fresh)
                 self.events.appendPlainText("Settings saved and applied.")
+                self.sync_5m_amount(confirm=dlg.confirm5)
                 newdir = fresh.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR))
                 if newdir != self.five.folder:
                     self.five.folder = newdir
