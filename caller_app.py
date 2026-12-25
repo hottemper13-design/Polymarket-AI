@@ -2125,7 +2125,10 @@ class MainWindow(QMainWindow):
         if down_for > (8 if not self.five.last_ok else 90) and time.time() - self.five_autostarted > 120 \
                 and self.five.installed():
             self.five_autostarted = time.time()
-            eng.log(f"5M: {self.five.launch()}")
+            msg = self.five.launch()
+            eng.log(f"5M: {msg}")
+            if IS_MAC:
+                print(f"5M launch: {msg}", file=sys.stderr, flush=True)
 
     def start_phone(self):
         if self.phone:

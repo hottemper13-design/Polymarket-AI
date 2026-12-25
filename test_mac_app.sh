@@ -14,12 +14,12 @@ echo "--- processes";    pgrep -fl "Poly AI.app" || { echo "app is not running";
 echo "--- 15M";          curl -s -o /dev/null -w "phone page HTTP %{http_code}\n" http://127.0.0.1:8792/ || fail=1
 echo "--- 5M";           curl -fs http://127.0.0.1:8791/api/debug || fail=1
 echo; echo "--- app output"; tail -40 "$OUT"
-echo "--- files";        find "$D" -type f -exec ls -l {} \;
+echo "--- files";        ls -lR "$D"; ls -lR "$APP/Contents/Frameworks/five_m_bot/" "$APP/Contents/Resources/five_m_bot/"; ls -ld "$APP/Contents/Frameworks/five_m_bot"; cat "$D/15M Poly AI/settings.json"
 echo "--- app errors";   cat "$D/15M Poly AI/app_errors.log" 2>/dev/null
 echo "--- 5M log";       tail -30 "$D/5M Poly AI/bot_output_5m.log" 2>/dev/null
 if [ $fail = 1 ]; then
   P=$(pgrep -f "Poly AI.app" | head -1)
-  [ -n "$P" ] && { sample "$P" 2 -mayDie 2>/dev/null | sed -n 1,90p; }
+  [ -n "$P" ] && { sample "$P" 2 -mayDie 2>/dev/null | grep -n "Thread_" | head -40; }
   for f in "$HOME"/Library/Logs/DiagnosticReports/Poly*; do [ -f "$f" ] && head -c 6000 "$f"; done
 fi
 osascript -e 'tell application id "com.hottemper13.polyai" to quit' & Q=$!
