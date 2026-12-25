@@ -44,7 +44,8 @@ def fill_now(text, limit, stake):
 
 
 def blank(real=False):
-    return {"n": 0, "pnl": 0.0, "wins": 0, "losses": 0, "missed": 0, "partial": 0, "real": real}
+    return {"n": 0, "pnl": 0.0, "wins": 0, "losses": 0, "missed": 0, "partial": 0, "real": real,
+            "close": 0, "past": 0, "unknown": 0, "stop_pnl": 0.0}
 
 
 def add(out, pnl, won, got, want=None):
@@ -57,13 +58,23 @@ def add(out, pnl, won, got, want=None):
     out["partial"] += want is not None and got < want - 0.005
 
 
-def test_run(trades, stake):
-    """trades: dicts with ask, won, levels ('' = not measured)."""
-    out = blank()
+def test_run(trades, stake, daily_loss=None):
+    """trades: dicts with ask, won, day, levels ('' = not measured). close: '1' = best estimate."""
+    out, day, day_pnl = blank(), None, 0.0
     for t in trades:
-        if t.get("levels"):
-            want, got, cost = fill_now(t["levels"], t["ask"], stake)
-            add(out, (got if t["won"] else 0.0) - cost, t["won"], got, want)
+        if not t.get("levels"):
+            out["unknown"] += 1
+            continue
+        want, got, cost = fill_now(t["levels"], t["ask"], stake)
+        pnl = (got if t["won"] else 0.0) - cost
+        add(out, pnl, t["won"], got, want)
+        out["close"] += t.get("close") == "1"
+        out["past"] += bool(t.get("past"))
+        if t.get("day") != day:
+            day, day_pnl = t.get("day"), 0.0
+        if daily_loss is None or day_pnl > -daily_loss:      # with the daily loss stop
+            out["stop_pnl"] += pnl
+            day_pnl += pnl
     return out
 
 

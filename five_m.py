@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from collections import deque
+from datetime import datetime, timezone
 
 import requests
 
@@ -87,6 +88,24 @@ class FiveM:
             return self._settle_cache[1]
         self._settle_cache = (mt, rows)
         return rows
+
+    def call_list(self) -> list:
+        """Every 5M call with its exact time (window start + 300s - seconds left), for the backtest."""
+        out = []
+        try:
+            with open(os.path.join(self.folder, "calls_5m.csv"), newline="", encoding="utf-8", errors="replace") as f:
+                for r in csv.DictReader(f):
+                    if r.get("event") != "CALL":
+                        continue
+                    try:
+                        start = datetime.strptime(r["window_start"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                        out.append({"id": r["call_id"], "slug": r["slug"], "side": r["side"],
+                                    "ask": float(r["entry_ask"]), "t": start.timestamp() + 300 - float(r["tau"])})
+                    except (KeyError, TypeError, ValueError):
+                        continue
+        except OSError:
+            pass
+        return out
 
     # ---- polling ----
     def start(self):

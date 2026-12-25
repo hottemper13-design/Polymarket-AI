@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.14.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.15.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -38,7 +38,7 @@ def _self_test():
     try:
         import importlib
         os.environ["BTC_CALLER_DATA_DIR"] = tempfile.mkdtemp(prefix="btc15m_selftest_")
-        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m", "live_check",
+        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m", "live_check", "tape_backtest",
                     "websockets", "httpx", "nacl.signing", "polymarket_us", "btc_engine", "updater"):
             importlib.import_module(mod)
         if IS_MAC:
@@ -87,6 +87,7 @@ import btc_engine as eng                                        # noqa: E402
 import updater as upd                                           # noqa: E402
 import phone_server as phone                                    # noqa: E402
 import live_check                                               # noqa: E402
+import tape_backtest                                            # noqa: E402
 import five_m                                                   # noqa: E402
 
 DATA_DIR = Path(eng.SCRIPT_DIR)
@@ -981,8 +982,17 @@ def live_note(c):
         return "Real trades: same calls and amount as paper."
     if not c["n"]:
         return "Live trading is off, so this is a test run with no real money. It starts with the next call."
-    part = f" {c['partial']} filled only partly." if c["partial"] else ""
-    return f"Live trading is off: a test run with no real money, over the last {c['n']} call{'s' if c['n'] != 1 else ''}.{part}"
+    note = f"Live trading is off: a test run with no real money, over {c['n']} call{'s' if c['n'] != 1 else ''}."
+    if c["partial"]:
+        note += f" {c['partial']} filled only partly."
+    if c["past"]:
+        note += (f" {c['past']} past calls are rebuilt from Polymarket's trade records"
+                 + (f"; {c['close']} were too close to be sure." if c["close"] else "."))
+    if c.get("left"):
+        note += f" Checking {c['left']} more."
+    elif c["past"] and c["unknown"]:
+        note += f" {c['unknown']} have no trade record yet."
+    return note
 
 
 def show_live(page, c):
@@ -995,18 +1005,32 @@ def show_live(page, c):
     page.l_note.setText(live_note(c))
 
 
-def live_results(kind, rows, st, is_live, checks=None):
+def live_results(kind, rows, st, is_live, checks=None, tape=None):
     """Live trading's own profit: real trades while live is on, otherwise the test run."""
     if kind == 15:
         tr = [{**t, "won": t["result_won"]} for t in paper_results(rows, {**st, "PAPER_BANKROLL": 1e9})["trades"]]
         stake = float(st.get("PAPER_STAKE") or 10)
     else:
         tr = paper5_results(rows, {**st, "PAPER5_BANKROLL": 1e9})["trades"]
-        tr = [{**t, "levels": ((checks or {}).get(t["id"]) or {}).get("levels")} for t in tr]
+        for t in tr:
+            t.update({k: ((checks or {}).get(t["id"]) or {}).get(k) for k in ("levels", "close", "past")})
         stake = float(st.get("PAPER5_STAKE") or 10)
+    for t in tr:
+        t["day"] = local_day(t["t"])
     if is_live:
         return live_check.real_run([{**t, "got": t["real"][0], "pnl": t["real"][1]} for t in tr if t["real"]])
-    return live_check.test_run(tr, stake)
+    out = live_check.test_run(tr, stake, float(st.get("MAX_DAILY_LOSS" if kind == 15 else "LIVE5_DAILY_LOSS") or 10))
+    if tape:
+        out.update(left=tape.left, tape_status=tape.status)
+    return out
+
+
+def local_day(ts):
+    """'2026-12-25 04:00:00' or '2026-12-25T04:00:00Z' (UTC) -> this computer's date."""
+    try:
+        return datetime.fromisoformat(str(ts)[:19].replace("T", " ")).replace(tzinfo=timezone.utc).astimezone().date()
+    except ValueError:
+        return None
 
 
 def real_money_ok(parent, amount, loss, what="15-minute"):
@@ -1120,7 +1144,7 @@ class FiveMPanel(QWidget):
             bid = (sides.get(open_call.get("side")) or {}).get("bid")
         r = paper5_results(self.win.five.settles(), st, open_call, bid)
         self.last = r
-        show_live(self, live_results(5, self.win.five.settles(), st, self.win.live5(), self.win.five.follow.done))
+        show_live(self, live_results(5, self.win.five.settles(), st, self.win.live5(), self.win.live5_checks(), self.win.tape5))
         self.win.sync_5m_amount()
         money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
         self.p_bal.set(f"${r['balance']:,.2f}", None, 26)
@@ -1745,11 +1769,14 @@ class MainWindow(QMainWindow):
         self.five = five_m.FiveM(self.settings.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR)),
                                  on_call=self.on_5m_call, on_result=self.on_5m_result)
         self.five.follow = live_check.Follow5M(str(DATA_DIR / "live_test_5m.csv"))
+        self.tape5 = tape_backtest.Backtest(str(DATA_DIR / "live_past_5m.csv"), self.five.call_list,
+                                            lambda: self.five.follow.done)
         self.five_panel = FiveMPanel(self)
         self.stack.addWidget(self.five_panel)
         self.five_autostarted = 0.0
         if self.settings.get("FIVE_M_ENABLED", True):
             self.five.start()
+            self.tape5.start()
         self.log_dialog = LogDialog(self, (("15 min", self.events), ("5 min", self.five_panel.log)))
         self.show_tab(0)
         self.set_details(bool(self.settings.get("SHOW_DETAILS")))
@@ -1948,6 +1975,10 @@ class MainWindow(QMainWindow):
 
     def live5(self):
         return (self.five.state or {}).get("mode") == "LIVE_TRADE"
+
+    def live5_checks(self):
+        """Order book checks for each 5M call: measured as it happened, else from the trade records."""
+        return {**{k: {**r, "past": True} for k, r in list(self.tape5.done.items())}, **self.five.follow.done}
 
     def sync_5m_amount(self, confirm=False):
         """Give the 5M bot paper's amount. While 5M is live it refuses a raise unless confirmed."""
@@ -2160,7 +2191,7 @@ class MainWindow(QMainWindow):
             bid = (sides.get(open_call.get("side")) or {}).get("bid")
         try:
             pr = paper5_results(f.settles(), self.settings, open_call, bid)
-            live5 = live_results(5, f.settles(), self.settings, self.live5(), f.follow.done)
+            live5 = live_results(5, f.settles(), self.settings, self.live5(), self.live5_checks(), self.tape5)
         except Exception:  # noqa: BLE001
             pr, live5 = {}, None
         tt = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
