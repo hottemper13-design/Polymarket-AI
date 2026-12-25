@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.12.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.12.1"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -753,6 +753,37 @@ def advice(text):
     return f"<span style='color:{col};font-weight:700'>{text}</span>" if text else ""
 
 
+def five_headline(s, left, details=False):
+    """5M bot's state in the app's words: (headline, color, reason, hold/exit plan, the five checks).
+    Shared by the 5-minute tab and the phone page."""
+    cfg, live, calls = s.get("settings") or {}, s.get("live") or {}, s.get("calls") or []
+    emax, emin = int(cfg.get("TAU_MAX", 150)), int(cfg.get("TAU_MIN", 20))
+    cur = calls[0] if calls and calls[0].get("slug") == (live.get("window") or {}).get("slug") else None
+    raw = live.get("reason") or ""
+    if cur:
+        sub = entry_line(cur.get("entry"), cur.get("p"))
+        if details:
+            sub += f"  ·  edge {fmt(cur.get('edge'), '{:+.3f}')}  ·  called at T-{cur.get('tau', '?')}s"
+        return (f"BUY {cur.get('side')}", UP if cur.get("side") == "UP" else DOWN, sub,
+                (cur.get("plan") or "").replace("At T-1:00:", "At 1:00 left:"), ["pass"] * 5)
+    if left > emax:
+        return "WAITING", DIM, opens_at(emax, left), "", ["fail"] + ["wait"] * 4
+    if left < emin:
+        return "NO CALL", DIM, "Call window closed for this round", "", ["fail"] + ["wait"] * 4
+    check = next((g for k, _, g in REASONS if raw.startswith(k)), None)
+    gates = ["pass"] + ["wait"] * 4 if check is not None else ["wait"] * 5
+    if check is not None:
+        gates[check] = "fail"
+        if check == 2:                    # the 5M bot checks choppiness before distance
+            gates[1] = gates[3] = "pass"
+        elif check == 1:
+            gates[3] = "pass"
+    side = (live.get("verdict") or "").split(" ")[-1]
+    if raw.startswith("edge persisting") and side in ("UP", "DOWN"):
+        return f"HEADS-UP {side}", LIVE, plain_reason(raw, details), "", gates
+    return "NO CALL", DIM, plain_reason(raw, details), "", gates
+
+
 def show_time(card, sec_left, w0, w1, emax, emin):
     t = lambda ts: datetime.fromtimestamp(ts).strftime("%I:%M %p").lstrip("0")
     is_open = emin <= sec_left <= emax
@@ -1077,35 +1108,8 @@ class FiveMPanel(QWidget):
 
         # the call, in the same words as the 15-minute tab
         calls = s.get("calls") or []
-        cur = calls[0] if calls and calls[0].get("slug") == w.get("slug") else None
-        raw = live.get("reason") or ""
-        check = next((g for k, _, g in REASONS if raw.startswith(k)), None)
-        side = (live.get("verdict") or "").split(" ")[-1]
-        if cur:
-            sub = entry_line(cur.get("entry"), cur.get("p"))
-            if self.details:
-                sub += f"  ·  edge {fmt(cur.get('edge'), '{:+.3f}')}  ·  called at T-{cur.get('tau', '?')}s"
-            show_call(self.hero, f"BUY {cur.get('side')}", UP if cur.get("side") == "UP" else DOWN, sub,
-                      advice((cur.get("plan") or "").replace("At T-1:00:", "At 1:00 left:")))
-            gates = ["pass"] * 5
-        elif left > emax:
-            show_call(self.hero, "WAITING", DIM, opens_at(emax, left))
-            gates = ["fail"] + ["wait"] * 4
-        elif left < emin:
-            show_call(self.hero, "NO CALL", DIM, "Call window closed for this round")
-            gates = ["fail"] + ["wait"] * 4
-        else:
-            if raw.startswith("edge persisting") and side in ("UP", "DOWN"):
-                show_call(self.hero, f"HEADS-UP {side}", LIVE, plain_reason(raw, self.details))
-            else:
-                show_call(self.hero, "NO CALL", DIM, plain_reason(raw, self.details))
-            gates = ["pass"] + ["wait"] * 4 if check is not None else ["wait"] * 5
-            if check is not None:
-                gates[check] = "fail"
-                if check == 2:                    # the 5M bot checks choppiness before distance
-                    gates[1] = gates[3] = "pass"
-                elif check == 1:
-                    gates[3] = "pass"
+        head, col, sub, extra, gates = five_headline(s, left, self.details)
+        show_call(self.hero, head, col, sub, advice(extra))
         self.hero.gates.set(gates)
 
         # odds, prices, chart
@@ -1968,6 +1972,7 @@ class MainWindow(QMainWindow):
             except ValueError:
                 tl = r.get("timestamp", "")[-8:]
             calls.append({"time": tl, "dir": r.get("direction"), "ask": r.get("ask_price"),
+                          "p": eng.to_float(r.get("model_prob")),
                           "result": r.get("result") or "pending", "pnl": eng.to_float(r.get("paper_pnl"))})
         pr = getattr(self, "last_paper", None) or {}
         st = self.settings
@@ -1976,7 +1981,8 @@ class MainWindow(QMainWindow):
             "w_start": s.get("w_start"), "w_end": s.get("w_end"),
             "window": f"window {t(s['w_start'])} – {t(s['w_end'])}" if s.get("w_start") else "",
             "eval_max": s.get("eval_max", 240), "eval_min": s.get("eval_min", 65),
-            "verdict": {"head": head, "color": cmap.get(col, "DIM"),
+            "verdict": {"head": nice(head), "color": cmap.get(col, "DIM"),
+                        "extra": (s.get("advisor") or "").replace("HOLD TO SETTLEMENT", "HOLD to settlement"),
                         "sub": _re.sub(r"<[^>]+>", " ", sub or "").strip()},
             "advisor": s.get("advisor") or "", "p_up": eng.phi(z) if z is not None else None,
             "spot": s.get("spot"), "strike": s.get("strike"), "strike_type": s.get("strike_type"),
@@ -2024,7 +2030,21 @@ class MainWindow(QMainWindow):
         tt = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
         cfg = s.get("settings") or {}
         side = lambda k: {x: (sides.get(k) or {}).get(x) for x in ("ask", "bid", "edge", "p", "fee", "persist")}
-        return {"ok": f.ok, "verdict": live.get("verdict") if f.ok else "OFFLINE", "reason": live.get("reason", ""),
+        end = (w.get("end") or 0) - (s.get("clock_offset") or 0)
+        m = live.get("model") or {}
+        if f.ok and w.get("end"):
+            head, col, sub, extra, gates = five_headline(s, max(0.0, end - time.time()))
+        else:
+            head, col, sub, extra, gates = ("STARTING" if f.ok or not f.last_ok else "OFFLINE", DIM,
+                                            "Waiting for the 5M bot on your PC", "", ["wait"] * 5)
+        sg = m.get("sigma1")
+        prices = [q for q in list(f.prices) if q[0] >= (w.get("start") or 0) - 40]
+        return {"ok": f.ok, "call": {"head": nice(head), "sub": sub, "extra": extra,
+                                     "color": {UP: "UP", DOWN: "DOWN", WARN: "WARN", LIVE: "LIVE"}.get(col, "DIM")},
+                "gates": gates, "w0": w.get("start"), "w1": w.get("end"),
+                "emax": int(cfg.get("TAU_MAX", 150)), "emin": int(cfg.get("TAU_MIN", 20)),
+                "sg": sg * 60 ** 0.5 if sg is not None else None, "z": m.get("z"),
+                "series": prices[::max(1, len(prices) // 250)] + prices[-1:],
                 "end": (w.get("end") or 0) - (s.get("clock_offset") or 0), "p_up": (live.get("model") or {}).get("p_up"),
                 "window_short": f"{tt(w['start'])} – {tt(w['end'])}" if w.get("start") else "",
                 "spot": live.get("spot"), "ptb": w.get("ptb"), "ptb_official": w.get("ptb_source") in ("official", None, ""),
