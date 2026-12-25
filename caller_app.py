@@ -1981,13 +1981,27 @@ class MainWindow(QMainWindow):
             "advisor": s.get("advisor") or "", "p_up": eng.phi(z) if z is not None else None,
             "spot": s.get("spot"), "strike": s.get("strike"), "strike_type": s.get("strike_type"),
             "gates": s.get("gates"), "book": s.get("book"), "book_live": s.get("book_live"),
-            "paper": {"balance": pr.get("balance"), "pnl": pr.get("pnl"), "n": pr.get("n"),
-                      "wins": pr.get("wins"), "losses": pr.get("losses"), "open": pr.get("open"),
-                      "cfg": f"${float(st.get('PAPER_STAKE') or 0):,.0f} per call · max price "
-                             f"${eng.MAX_ENTRY_PRICE:.2f} · {st.get('PAPER_TAKE')}"},
+            "paper": self.paper_for_phone(pr, st.get("PAPER_STAKE")),
+            "window_short": f"{t(s['w_start'])} – {t(s['w_end'])}" if s.get("w_start") else "",
+            "sigma": s.get("sigma_1m"), "z": z, "signals": s.get("signals"), "headsup": s.get("headsup") or "",
+            "call": ({"dir": s.get("call_dir"), "kind": s.get("call_kind"), **{k: (s.get("call") or {}).get(k)
+                     for k in ("ask_price", "model_prob", "net_edge", "seconds_left")}} if s.get("call_dir") else None),
+            "today": {"wins": s.get("wins", 0), "losses": s.get("losses", 0), "win_rate": s.get("win_rate"),
+                      "day_pnl": s.get("day_pnl", 0.0), "total_pnl": s.get("paper_pnl", 0.0)},
+            "drivers": s.get("drivers") or {}, "feeds": s.get("feed_list") or [],
             "calls": calls, "events": evs, "m5": self.five_summary(),
             "series": [p for i, p in enumerate(series) if i % 3 == 0 or i == len(series) - 1],
         }
+
+    @staticmethod
+    def paper_for_phone(pr, stake):
+        pr = pr or {}
+        eq = pr.get("equity") or []
+        if len(eq) > 80:                                  # keep the phone payload small
+            step = len(eq) / 80.0
+            eq = [eq[int(i * step)] for i in range(80)] + [eq[-1]]
+        return {k: pr.get(k) for k in ("balance", "pnl", "roi", "n", "wins", "losses", "max_dd", "open")} | \
+            {"equity": eq, "stake": float(stake or 0)}
 
     def five_summary(self):
         f = self.five
@@ -1998,16 +2012,38 @@ class MainWindow(QMainWindow):
         w = live.get("window") or {}
         sides = live.get("sides") or {}
         sess = s.get("session") or {}
+        calls = s.get("calls") or []
+        open_call, bid = None, None
+        if calls and calls[0].get("slug") == w.get("slug") and calls[0].get("status") == "called":
+            open_call = calls[0]
+            bid = (sides.get(open_call.get("side")) or {}).get("bid")
+        try:
+            pr = paper5_results(f.settles(), self.settings, open_call, bid)
+        except Exception:  # noqa: BLE001
+            pr = {}
+        tt = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
+        cfg = s.get("settings") or {}
+        side = lambda k: {x: (sides.get(k) or {}).get(x) for x in ("ask", "bid", "edge", "p", "fee", "persist")}
         return {"ok": f.ok, "verdict": live.get("verdict") if f.ok else "OFFLINE", "reason": live.get("reason", ""),
                 "end": (w.get("end") or 0) - (s.get("clock_offset") or 0), "p_up": (live.get("model") or {}).get("p_up"),
-                "spot": live.get("spot"), "ptb": w.get("ptb"),
-                "up": {k: (sides.get("UP") or {}).get(k) for k in ("ask", "edge")},
-                "down": {k: (sides.get("DOWN") or {}).get(k) for k in ("ask", "edge")},
+                "window_short": f"{tt(w['start'])} – {tt(w['end'])}" if w.get("start") else "",
+                "spot": live.get("spot"), "ptb": w.get("ptb"), "ptb_official": w.get("ptb_source") in ("official", None, ""),
+                "atr": live.get("atr"), "crosses": w.get("crosses"),
+                "up": side("UP"), "down": side("DOWN"),
+                "plan": (open_call or {}).get("plan", ""),
+                "rules": {k: cfg.get(k) for k in ("MIN_EDGE", "TAU_MAX", "TAU_MIN", "PRICE_MIN", "PRICE_MAX",
+                                                  "PERSIST_SECONDS")},
                 "wins": sess.get("wins"), "losses": sess.get("losses"), "day_pnl": s.get("day_pnl"),
-                "paper": {k: (getattr(self.five_panel, "last", None) or {}).get(k) for k in ("balance", "pnl", "n")},
-                "calls": [{"time": datetime.fromtimestamp(c.get("t", 0)).strftime("%I:%M %p").lstrip("0"),
-                           "dir": c.get("side"), "ask": c.get("entry"), "result": c.get("status"), "pnl": c.get("pnl")}
-                          for c in (s.get("calls") or [])[:6]]}
+                "session_pnl": sess.get("pnl"), "mode": s.get("mode"), "version": s.get("version"),
+                "paper": self.paper_for_phone(pr, self.settings.get("PAPER5_STAKE")),
+                "feeds": [{"name": fd.get("name", "").capitalize(), "price": fd.get("mid"), "healthy": fd.get("healthy")}
+                          for fd in (live.get("feeds") or [])],
+                "events": [{"t": datetime.fromtimestamp(e.get("t", 0)).strftime("%H:%M:%S"), "x": e.get("text", ""),
+                            "c": {"call": "LIVE", "win": "UP", "loss": "DOWN", "warn": "WARN", "error": "DOWN",
+                                  "live": "ACCENT"}.get(e.get("kind"), "")} for e in (s.get("events") or [])[-20:]],
+                "calls": [{"time": tt(c.get("t", 0)), "dir": c.get("side"), "ask": c.get("entry"),
+                           "p": c.get("p"), "edge": c.get("edge"), "tau": c.get("tau"),
+                           "result": c.get("status"), "pnl": c.get("pnl")} for c in calls[:10]]}
 
     def reset_paper(self):
         if QMessageBox.question(self, APP_NAME, "Reset paper trading to the starting balance and count "
@@ -2115,6 +2151,8 @@ class MainWindow(QMainWindow):
                 "result5m": "checkered_flag"}.get(kind, "bell")
         prio = "urgent" if kind in ("call_strong", "exit", "call5m") else ("high" if kind in ("headsup", "call_pricedin") else "default")
         link = self.phone_link_cache
+        if link:                                   # open the phone page on the matching tab
+            link += "&tab=5" if kind in ("call5m", "result5m") else "&tab=15"
         stamp = datetime.now().strftime("%I:%M:%S %p").lstrip("0")
         send_push(st["NTFY_SERVER"], st["NTFY_TOPIC"], f"15M: {title}", f"{body}\nSent {stamp}",
                   tags, prio, click=link if st.get("PHONE_ENABLED") else "")
