@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.21.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.22.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -1819,6 +1819,7 @@ class MainWindow(QMainWindow):
         self.update_path = None
         self.downloading = False
         self.install_when_ready = False
+        self.install_soon = False
 
         root = Wood()
         self.setCentralWidget(root)
@@ -2599,7 +2600,7 @@ class MainWindow(QMainWindow):
         if not upd.is_frozen():
             QDesktopServices.openUrl(QUrl(self.update_info.page_url))
         elif self.update_path:
-            if QMessageBox.question(self, APP_NAME, f"Restart now to install v{self.update_info.version}?"
+            if QMessageBox.question(self, APP_NAME, f"Install v{self.update_info.version} now? The app stays open while it loads, then switches over by itself."
                                     ) == QMessageBox.StandardButton.Yes:
                 self.install_update()
         else:
@@ -2608,12 +2609,18 @@ class MainWindow(QMainWindow):
 
     def maybe_auto_install(self, s, sec_left):
         """Install only when nothing is at stake: no call this round and calls not yet open."""
-        if (self.update_path and self.settings.get("AUTO_INSTALL_UPDATES") and not s.get("call_dir")
+        if (self.update_path and (self.settings.get("AUTO_INSTALL_UPDATES") or self.install_soon) and not s.get("call_dir")
                 and not (self.five.ok and (self.five.state or {}).get("open_trade"))
                 and sec_left > eng.EVAL_MAX_SEC_LEFT + 60 and sec_left < 840):
             self.install_update()
 
     def install_update(self):
+        s = eng.SNAPSHOT or {}
+        left = (s.get("w_end") or 0) - time.time()
+        if self.update_path and (s.get("call_dir") or 0 < left < eng.EVAL_MAX_SEC_LEFT + 30):
+            self.install_soon = True             # never switch during a call: the new copy could repeat the trade
+            self.update_btn.setText("UPDATES AFTER THIS ROUND")
+            return
         path, self.update_path = self.update_path, None
         if not path:
             return
@@ -2623,7 +2630,60 @@ class MainWindow(QMainWindow):
             log_error(f"update install failed: {exc}")
             self.update_btn.setText(caps(f"Update install failed: {exc}"))
             return
-        self.quit_app()
+        if IS_MAC:
+            self.quit_app()
+            return
+        # keep working until the new version has loaded; it then asks for the handover (on_other_copy)
+        self.update_btn.setText("LOADING NEW VERSION")
+        self.update_btn.setEnabled(False)
+        QTimer.singleShot(120_000, self.handover_missed)
+
+    def handover_missed(self):
+        """The new version never answered: carry on with this one."""
+        log_error("the new version did not start; still running the old one")
+        self.update_btn.setEnabled(True)
+        self.update_btn.setText("NEW VERSION DIDN'T START - CLOSE AND REOPEN THE APP")
+
+    def on_other_copy(self):
+        """Another copy of the app started: the user opened it again, or an update is ready to take over."""
+        sock = self.server.nextPendingConnection()
+        if sock is None:
+            return
+        sock.waitForReadyRead(400)
+        if bytes(sock.readAll()) != b"handover":
+            self.show_normal()
+            return
+        eng.HANDED_OVER = True                   # from here on only the new version may place orders
+        state = {"visible": self.isVisible(), "minimized": self.isMinimized(), "tab": self.stack.currentIndex(),
+                 "geometry": bytes(self.saveGeometry().toBase64()).decode(),
+                 "engine5": bool(self.five.started_proc or self.five.inherited)}
+        self.five.stop()                         # the 5-minute bot itself keeps running
+        if self.phone:
+            self.phone.stop()
+            self.phone = None
+        try:
+            eng.PRICE_REC.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        self.quitting = True
+        if self.tray:
+            self.tray.hide()
+        self.server.close()
+        sock.write(json.dumps(state).encode())
+        sock.flush()
+        sock.waitForBytesWritten(1000)
+        # leave the picture up while the new window opens on top of it
+        QTimer.singleShot(2500, QApplication.quit)
+
+    def take_over(self, old):
+        """Open exactly where the previous version was."""
+        self.five.inherited = bool(old.get("engine5"))
+        self.restoreGeometry(QByteArray.fromBase64(str(old.get("geometry") or "").encode()))
+        self.show_tab(int(old.get("tab") or 0))
+        if old.get("minimized"):
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMinimized)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)      # don't steal the keyboard
+        QTimer.singleShot(3000, lambda: self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False))
 
     # ---------- window ----------
     def show_normal(self):
@@ -2699,11 +2759,20 @@ def main():
     key = "BTC15mCaller-single-instance"
     probe = QLocalSocket()
     probe.connectToServer(key)
-    if "--updated" in sys.argv:                 # the old version is still shutting down
-        deadline = time.time() + 20
+    came_from = {}
+    if "--updated" in sys.argv:                 # the old version is still open: take over from it
+        deadline = time.time() + 25
         while probe.waitForConnected(300) and time.time() < deadline:
+            if not came_from:
+                probe.write(b"handover")
+                probe.flush()
+                if probe.waitForReadyRead(3000):
+                    try:
+                        came_from = json.loads(bytes(probe.readAll()).decode())
+                    except ValueError:
+                        came_from = {}
             probe.disconnectFromServer()
-            time.sleep(0.5)
+            time.sleep(0.15)
             probe = QLocalSocket()
             probe.connectToServer(key)
     if probe.waitForConnected(500):
@@ -2716,11 +2785,15 @@ def main():
     server = QLocalServer()
     server.listen(key)
     win = MainWindow()
-    server.newConnection.connect(lambda: (server.nextPendingConnection(), win.show_normal()))
+    win.server = server
+    server.newConnection.connect(win.on_other_copy)
+    if came_from:
+        win.take_over(came_from)
     if IS_MAC:
         app.win = win
         app.applicationStateChanged.connect(app.on_state)
-    win.show()
+    if not came_from or came_from.get("visible", True):
+        win.show()
     sys.exit(app.exec())
 
 

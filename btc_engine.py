@@ -140,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.21.0"
+BOT_VERSION = "2.22.0"
 
 
 def _data_dir() -> str:
@@ -1485,8 +1485,11 @@ def check_auto_fill(rd: Round) -> None:
         snap["auto_levels"] = live_check.levels_text(side, snap["ask_price"])
 
 
+HANDED_OVER = False     # a newer version of the app has taken over: this one must not place orders
+
+
 async def maybe_trade(rd: Round, pm: PolyUS, stats: Stats) -> None:
-    if DRY_RUN or not LIVE_EXECUTION or not rd.call_dir or rd.trades >= MAX_TRADES_PER_ROUND:
+    if HANDED_OVER or DRY_RUN or not LIVE_EXECUTION or not rd.call_dir or rd.trades >= MAX_TRADES_PER_ROUND:
         return
     if not pm.authed:
         log("LIVE: PM_US_KEY / PM_US_SECRET not set - not trading")

@@ -40,6 +40,7 @@ class FiveM:
         self.err = ""
         self.last_ok = 0.0
         self.started_proc = None          # engine we launched (so we can stop it on quit)
+        self.inherited = False            # engine launched by the version of this app that we replaced
         self.start_msg = ""
         self.prices = deque(maxlen=900)   # (time, BTC price) seen each second, for the chart
         self.follow = None                # live_check.Follow5M, set by the app
@@ -265,12 +266,14 @@ class FiveM:
 
     def quit_engine_if_ours(self):
         """On exit: stop the 5M engine only if this app started it."""
-        if self.started_proc is None:
+        if self.started_proc is None and not self.inherited:
             return
         try:
             self._sess.get(self.base() + "/api/quit", timeout=2)
         except Exception:  # noqa: BLE001
             pass
+        if self.started_proc is None:
+            return
         try:
             self.started_proc.wait(timeout=4)
         except Exception:  # noqa: BLE001
