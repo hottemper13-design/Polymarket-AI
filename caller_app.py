@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.18.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.19.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -38,7 +38,7 @@ def _self_test():
     try:
         import importlib
         os.environ["BTC_CALLER_DATA_DIR"] = tempfile.mkdtemp(prefix="btc15m_selftest_")
-        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m", "live_check", "tape_backtest", "look_font",
+        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m", "live_check", "tape_backtest", "look_font", "look_wood",
                     "websockets", "httpx", "nacl.signing", "polymarket_us", "btc_engine", "updater"):
             importlib.import_module(mod)
         if IS_MAC:
@@ -89,6 +89,7 @@ import updater as upd                                           # noqa: E402
 import phone_server as phone                                    # noqa: E402
 import live_check                                               # noqa: E402
 import look_font                                                # noqa: E402
+import look_wood                                                # noqa: E402
 import tape_backtest                                            # noqa: E402
 import five_m                                                   # noqa: E402
 
@@ -96,27 +97,30 @@ DATA_DIR = Path(eng.SCRIPT_DIR)
 ERROR_LOG = DATA_DIR / "app_errors.log"
 
 # ---------------------------------------------------------------- colors (same palette as 5M Poly AI)
-BG = "#0b0c0d"
-PANEL = "#17191b"
-PANEL2 = "#26292c"
-LINE = "#373b3f"
-TEXT = "#f3f1ec"
-DIM = "#a1a29e"
+BG = "#0f0b08"
+PANEL = "#1a1714"
+PANEL2 = "#2c2722"
+LINE = "#443b31"
+TEXT = "#f5eee1"
+DIM = "#b3a897"
 UP = "#45b85f"
 DOWN = "#e8434a"
 WARN = "#ffc233"
-LIVE = "#7fb2d6"              # steel blue: heads-up, calls open, open trade
+LIVE = "#8ab4cf"              # steel blue: heads-up, calls open, open trade
 ACCENT = TEXT                 # neutral: color is kept for up/down and what needs attention
 IRON = "#f07c1e"              # burnt orange: the selected tab and the plate edge, nothing else
-LOGBG = "#101213"
+LOGBG = "#120f0d"
 HEAD = "font-family:'PolyHead','Bahnschrift Condensed','Arial Narrow';font-weight:400;"    # built-in heavy condensed
 # older names used elsewhere in this file
-CARD, CARD_EDGE, MINT, PINK, GOLD, BLUE, GREY = PANEL, LINE, UP, DOWN, WARN, LIVE, "#4a4f54"
+CARD, CARD_EDGE, MINT, PINK, GOLD, BLUE, GREY = PANEL, LINE, UP, DOWN, WARN, LIVE, "#5f5142"
 
 QSS = f"""
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget {{ color: {TEXT}; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 10.5pt; }}
-QFrame#header {{ background: {BG}; border-bottom: 2px solid {LINE}; }}
+QFrame#header {{ background: transparent; border: none; }}
+QFrame#header QPushButton {{ color: #dccfb8; }}
+QFrame#header QPushButton:hover, QFrame#header QPushButton:checked {{ color: {TEXT}; background: rgba(15,11,8,0.62); }}
+QFrame#header QPushButton#updateReady {{ background: {IRON}; color: #14100c; }}
 QFrame#card, QFrame#box, QFrame#side {{ background: transparent; border: none; }}
 QLabel#cardTitle {{ {HEAD} font-size: 21px; }}
 QLabel#brand {{ {HEAD} font-size: 26px; }}
@@ -126,29 +130,29 @@ QPushButton {{ background: transparent; color: {DIM}; border: none; border-radiu
                padding: 6px 12px; {HEAD} font-size: 18px; }}
 QPushButton:hover {{ color: {TEXT}; background: {PANEL2}; }}
 QPushButton:checked {{ color: {TEXT}; background: {PANEL2}; }}
-QPushButton:disabled {{ color: #6b6e70; }}
+QPushButton:disabled {{ color: #7d7263; }}
 QPushButton:focus {{ outline: none; border-bottom: 2px solid {DIM}; padding-bottom: 4px; }}
 QPushButton#tab {{ padding: 10px 14px 8px 14px; border-bottom: 4px solid transparent; font-size: 21px; }}
 QPushButton#tab:checked {{ background: transparent; border-bottom: 4px solid {IRON}; }}
-QDialog QPushButton, QPushButton#solid {{ background: {PANEL2}; color: {TEXT}; border: 1px solid #4a4f54; }}
+QDialog QPushButton, QPushButton#solid {{ background: {PANEL2}; color: {TEXT}; border: 1px solid #5f5142; }}
 QDialog QPushButton:hover, QPushButton#solid:hover {{ background: {LINE}; }}
 QPushButton#updateReady {{ background: {IRON}; color: #14100c; }}
 QPlainTextEdit#log {{ background: {LOGBG}; border: none; border-radius: 0; padding: 8px;
                       font-family: Consolas, 'Cascadia Mono', monospace; font-size: 9pt; }}
 QTableWidget {{ background: transparent; border: none; font-size: 10.5pt; font-weight: 600; }}
-QTableWidget::item {{ border-bottom: 1px solid #2b2e31; padding: 4px 6px; }}
+QTableWidget::item {{ border-bottom: 1px solid #312b25; padding: 4px 6px; }}
 QHeaderView {{ background: transparent; border: none; }}
 QHeaderView::section {{ background: {PANEL2}; color: {DIM}; border: none; padding: 5px 6px; {HEAD} font-size: 15px; }}
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{ background: {LOGBG}; border: 1px solid #4a4f54;
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{ background: {LOGBG}; border: 1px solid #5f5142;
                         border-radius: 0; padding: 4px; }}
 QTabWidget::pane {{ border: 1px solid {LINE}; border-radius: 0; }}
 QTabBar::tab {{ background: {PANEL}; padding: 7px 14px; margin-right: 2px; color: {DIM}; {HEAD} font-size: 17px;
                border-bottom: 3px solid transparent; }}
 QTabBar::tab:selected {{ background: {PANEL2}; color: {TEXT}; border-bottom: 3px solid {IRON}; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; }}
-QScrollBar::handle:vertical {{ background: #4a4f54; border-radius: 0; min-height: 30px; }}
+QScrollBar::handle:vertical {{ background: #5f5142; border-radius: 0; min-height: 30px; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; }}
-QScrollBar::handle:horizontal {{ background: #4a4f54; border-radius: 0; min-width: 30px; }}
+QScrollBar::handle:horizontal {{ background: #5f5142; border-radius: 0; min-width: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; }}
 """
@@ -466,6 +470,29 @@ def nice(text):
     return out[:1].upper() + out[1:]
 
 
+class Wood(QWidget):
+    """The window's backdrop: dark walnut planks, with a brighter rail behind the top bar."""
+    RAIL = 58
+
+    def __init__(self):
+        super().__init__()
+        self.tile = QPixmap()
+        self.tile.loadFromData(base64.b64decode(look_wood.DESK))
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        w, h, r = self.width(), self.height(), self.RAIL
+        p.fillRect(self.rect(), QColor(BG))
+        p.drawTiledPixmap(0, r, w, h - r, self.tile)
+        p.fillRect(0, r, w, h - r, QColor(12, 8, 5, 70))
+        p.drawTiledPixmap(0, 0, w, r, self.tile, 0, 146)
+        shade = QLinearGradient(0, r, 0, r + 14)              # the rail throws a shadow on the planks
+        shade.setColorAt(0, QColor(0, 0, 0, 170))
+        shade.setColorAt(1, QColor(0, 0, 0, 0))
+        p.fillRect(0, r, w, 14, shade)
+        p.fillRect(0, r - 2, w, 2, QColor("#94774a"))
+
+
 class Card(QFrame):
     def __init__(self, title: str = ""):
         super().__init__()
@@ -486,12 +513,12 @@ class Card(QFrame):
             plate.lineTo(x, y)
         plate.closeSubpath()
         g = QLinearGradient(0, 0, 0, h)
-        g.setColorAt(0, QColor("#202326"))
+        g.setColorAt(0, QColor("#27221d"))
         g.setColorAt(min(1.0, 120 / max(h, 1)), QColor(PANEL))
         p.setBrush(g)
         p.setPen(QPen(QColor(LINE), 1))
         p.drawPath(plate)
-        p.setPen(QPen(QColor("#5b6167"), 2))
+        p.setPen(QPen(QColor("#94774a"), 2))
         p.drawLine(QPointF(c + 1, 1.5), QPointF(w - 1, 1.5))
 
 
@@ -636,7 +663,7 @@ class PriceChart(QWidget):
         for k, name in ((w0, "OPEN"), (w1 - emax, "CALLS OPEN"), (w1 - 60, "SETTLES")):
             p.drawText(QPointF(X(k) + 3, r.bottom() + 14), name)
         if strike:
-            p.setPen(QPen(QColor("#a1a29e"), 1.6, Qt.PenStyle.DashLine))
+            p.setPen(QPen(QColor("#b3a897"), 1.6, Qt.PenStyle.DashLine))
             p.drawLine(QPointF(r.left(), Y(strike)), QPointF(r.right(), Y(strike)))
         last = series[-1][1]
         col = QColor(UP if (strike is None or last >= strike) else DOWN)
@@ -652,7 +679,7 @@ class PriceChart(QWidget):
         if strike:                                 # drawn last, on its own backing, so the line can't cross it
             tag = f"PRICE TO BEAT {strike:,.2f}"
             box = QRectF(r.left(), Y(strike) - 23, p.fontMetrics().horizontalAdvance(tag) + 14, 19)
-            p.fillRect(box, QColor(11, 12, 13, 205))
+            p.fillRect(box, QColor(15, 11, 8, 215))
             p.setPen(QColor(TEXT))
             p.drawText(box, Qt.AlignmentFlag.AlignCenter, tag)
 
@@ -721,7 +748,7 @@ class StakeBox(QDoubleSpinBox):
         self.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         self.setKeyboardTracking(False)           # apply when you stop typing / press Enter
         self.setToolTip("How much each paper and live trade uses (fee included). Changes recalculate all past calls.")
-        self.setStyleSheet(f"QDoubleSpinBox {{ background:{LOGBG}; border:1px solid #4a4f54; border-radius:0; "
+        self.setStyleSheet(f"QDoubleSpinBox {{ background:{LOGBG}; border:1px solid #5f5142; border-radius:0; "
                            f"padding:4px 8px; {HEAD} font-size:18px; min-width:108px; }}")
         self.setValue(float(win.settings.get(key) or 10))
         self.valueChanged.connect(self.save)
@@ -779,7 +806,7 @@ class Sparkline(QWidget):
             hi, lo = hi + 1, lo - 1
         X = lambda i: r.left() + i / (len(v) - 1) * r.width()
         Y = lambda x: r.bottom() - (x - lo) / (hi - lo) * r.height()
-        p.setPen(QPen(QColor("#5b6167"), 1, Qt.PenStyle.DashLine))
+        p.setPen(QPen(QColor("#94774a"), 1, Qt.PenStyle.DashLine))
         p.drawLine(QPointF(r.left(), Y(v[0])), QPointF(r.right(), Y(v[0])))
         col = QColor(UP if v[-1] >= v[0] else DOWN)
         path = QPainterPath(QPointF(X(0), Y(v[0])))
@@ -1101,11 +1128,11 @@ def log_box():
 
 def two_columns(page):
     root = QHBoxLayout(page)
-    root.setContentsMargins(20, 8, 20, 20)
-    root.setSpacing(16)
+    root.setContentsMargins(26, 24, 26, 26)
+    root.setSpacing(22)
     left, right = QVBoxLayout(), QVBoxLayout()
     for lay, stretch in ((left, 135), (right, 100)):
-        lay.setSpacing(16)
+        lay.setSpacing(20)
         root.addLayout(lay, stretch)
     return left, right
 
@@ -1776,7 +1803,7 @@ class MainWindow(QMainWindow):
         self.downloading = False
         self.install_when_ready = False
 
-        root = QWidget()
+        root = Wood()
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1784,6 +1811,7 @@ class MainWindow(QMainWindow):
 
         # ---- header (5M style)
         hdr = QFrame()
+        hdr.setFixedHeight(Wood.RAIL)
         hdr.setObjectName("header")
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(20, 6, 20, 0)
@@ -1802,7 +1830,7 @@ class MainWindow(QMainWindow):
         self.mode_lbl = lbl("CALL ONLY")
         hl.addWidget(self.mode_lbl)
         hl.addStretch()
-        self.upd_lbl = lbl("", css=f"color:{DIM};font-size:9pt;")
+        self.upd_lbl = lbl("", css="color:#dccfb8;font-size:9pt;")
         hl.addWidget(self.upd_lbl)
         self.update_btn = QPushButton("CHECK FOR UPDATE")
         self.update_btn.setObjectName("update")
@@ -1986,7 +2014,7 @@ class MainWindow(QMainWindow):
             self.mode_lbl.setStyleSheet(f"color:#fff;background:#a3232a;padding:3px 10px;{HEAD}font-size:18px;")
         else:
             self.mode_lbl.setText("CALL ONLY")
-            self.mode_lbl.setStyleSheet(f"color:{DIM};{HEAD}font-size:17px;")
+            self.mode_lbl.setStyleSheet(f"color:#dccfb8;{HEAD}font-size:17px;")
         self.mode_lbl.setVisible(any_live or self.details)
         t = lambda ts: datetime.fromtimestamp(ts).strftime("%I:%M %p").lstrip("0")
         if not s:

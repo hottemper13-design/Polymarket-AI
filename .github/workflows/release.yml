@@ -85,7 +85,7 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name BTC15mCaller --icon app.ico
           --add-data app.ico:. --collect-submodules websockets --collect-submodules polymarket_us
-          --collect-all nacl --hidden-import _cffi_backend --hidden-import btc_engine --hidden-import updater --hidden-import phone_server --hidden-import five_m --hidden-import live_check --hidden-import tape_backtest --hidden-import look_font
+          --collect-all nacl --hidden-import _cffi_backend --hidden-import btc_engine --hidden-import updater --hidden-import phone_server --hidden-import five_m --hidden-import live_check --hidden-import tape_backtest --hidden-import look_font --hidden-import look_wood
           --exclude-module tkinter --exclude-module matplotlib --exclude-module PyQt5 --exclude-module PyQt6
           caller_app.py
 
