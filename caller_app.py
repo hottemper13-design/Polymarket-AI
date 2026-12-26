@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.20.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.21.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -212,6 +212,10 @@ def read_settings() -> dict:
     if int(d.get("SETTINGS_REV") or 0) < 4:      # v2.14: live copies paper's calls and amount, so ask again first
         d["DRY_RUN"], d["LIVE_EXECUTION"] = True, False
         d["SETTINGS_REV"] = 4
+        changed = True
+    if int(d.get("SETTINGS_REV") or 0) < 5:      # v2.21: no 15-minute calls above 90c (wins too small there)
+        d["MAX_ENTRY_PRICE"] = min(float(d.get("MAX_ENTRY_PRICE") or 0.90), 0.90)
+        d["SETTINGS_REV"] = 5
         changed = True
     if not d.get("PHONE_TOKEN"):
         d["PHONE_TOKEN"] = secrets.token_urlsafe(9)
@@ -1440,7 +1444,7 @@ SPEC = {
         ("MAX_STRIKE_CROSSES_5M", "Skip if price crossed strike more than (times / 5 min)", "int", (0, 50)),
         ("MIN_SIGNALS", "Signals that must agree (of 4)", "int", (1, 4)),
         ("MIN_NET_EDGE", "Edge needed for STRONG BUY (after fees)", "float", (0, 0.5, 0.01, 2)),
-        ("MAX_ENTRY_PRICE", "Max contract price for a call ($)", "float", (0.05, 0.99, 0.01, 2)),
+        ("MAX_ENTRY_PRICE", "Highest price to pay for a call ($)", "float", (0.05, 0.99, 0.01, 2)),
         ("EVAL_MAX_SEC_LEFT", "Start calling at (seconds left)", "int", (66, 840)),
         ("EVAL_MIN_SEC_LEFT", "Stop calling at (seconds left)", "int", (60, 600)),
         ("Z_MODEL", "Probability model", "choice", ["spec", "averaged"]),
