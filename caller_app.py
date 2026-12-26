@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.23.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.24.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -1580,11 +1580,13 @@ class SettingsDialog(QDialog):
                 note = QLabel("<b>Phone setup:</b> install the free <b>ntfy</b> app, tap +, enter the "
                               "topic above, Subscribe. Then tick the box and press Send test.")
                 note.setWordWrap(True)
+                note.setMinimumHeight(44)
                 form.addRow(note)
                 row = QHBoxLayout()
                 for text, name in (("Heads-up", "headsup"), ("Up", "up"), ("Down", "down"), ("Win", "win"),
                                    ("Loss", "loss"), ("Exit", "exit")):
                     b = QPushButton(text)
+                    b.setMinimumHeight(34)
                     b.clicked.connect(lambda _=False, n=name: sounds.play(n))
                     row.addWidget(b)
                 form.addRow(lbl("Hear each sound (at the saved volume):", "dim"))
