@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.19.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.20.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -1020,10 +1020,11 @@ def paper_card(page, stake, on_reset, title):
     h4.addWidget(page.l_tag)
     page.live_row = h4
     card.lay.addLayout(h4)
-    page.l_pnl, page.l_n, page.l_miss = StatBox("Profit / loss", 18), StatBox("Won / lost", 18), StatBox("Not filled", 18)
+    page.l_bal, page.l_pnl = StatBox("Balance", 18), StatBox("Profit / loss", 18)
+    page.l_n, page.l_miss = StatBox("Won / lost", 18), StatBox("Not filled", 18)
     r4 = QHBoxLayout()
-    r4.setSpacing(16)
-    for b in (page.l_pnl, page.l_n, page.l_miss):
+    r4.setSpacing(10)
+    for b in (page.l_bal, page.l_pnl, page.l_n, page.l_miss):
         r4.addWidget(b, 1)
     card.lay.addLayout(r4)
     page.l_note = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
@@ -1049,10 +1050,11 @@ def paper_card(page, stake, on_reset, title):
 
 
 def live_note(c):
+    cash = "Balance is the cash in your Polymarket account, not counting open trades. Both bots share it."
     if c["real"]:
         if not c["n"]:
-            return "Live trading is on. Real results show up after the first trade settles."
-        return "Real trades: same calls and amount as paper."
+            return "Live trading is on. Real results show up after the first trade settles. " + cash
+        return "Real trades: same calls and amount as paper. " + cash
     if not c["n"] and "left" in c:
         return "Live trading is off: a test run with no real money. Checking past calls against Polymarket's trade records."
     if not c["n"]:
@@ -1072,7 +1074,15 @@ def live_note(c):
     return note
 
 
+def live_balance(c, bankroll):
+    """Live on: the cash in the Polymarket account. Live off: paper's starting balance plus the test run."""
+    if not c["real"]:
+        return float(bankroll or 0) + c["pnl"]
+    return eng.ACCOUNT["cash"] if time.time() - eng.ACCOUNT["ts"] < 600 else None
+
+
 def show_live(page, c):
+    page.l_bal.set(fmt(c.get("balance"), "${:,.2f}", "--"), None, 18)
     page.l_pnl.set(f"{'+' if c['pnl'] >= 0 else '-'}${abs(c['pnl']):,.2f}" if c["n"] else "--",
                    (UP if c["pnl"] >= 0 else DOWN) if c["n"] else None, 18)
     page.l_n.set(f"{c['wins']} / {c['losses']}" if c["n"] else "--", None, 18)
@@ -1095,10 +1105,13 @@ def live_results(kind, rows, st, is_live, checks=None, tape=None):
     for t in tr:
         t["day"] = local_day(t["t"])
     if is_live:
-        return live_check.real_run([{**t, "got": t["real"][0], "pnl": t["real"][1]} for t in tr if t["real"]])
+        out = live_check.real_run([{**t, "got": t["real"][0], "pnl": t["real"][1]} for t in tr if t["real"]])
+        out["balance"] = live_balance(out, None)
+        return out
     out = live_check.test_run(tr, stake, float(st.get("MAX_DAILY_LOSS" if kind == 15 else "LIVE5_DAILY_LOSS") or 10))
     if tape:
         out.update(left=tape.left, tape_status=tape.status)
+    out["balance"] = live_balance(out, st.get("PAPER_BANKROLL" if kind == 15 else "PAPER5_BANKROLL") or 100.0)
     return out
 
 
@@ -1365,7 +1378,7 @@ class FiveMPanel(QWidget):
         sides = live.get("sides") or {}
         for box, x in ((self.s_up, sides.get("UP") or {}), (self.s_down, sides.get("DOWN") or {})):
             box.set(x.get("ask"), x.get("bid"), x.get("p"), x.get("fee"))
-        self.fill_calls(calls)
+        self.fill_calls(f.recent_calls())
         self.fill_log(s.get("events") or [])
         try:
             self.refresh_paper(s, calls, w.get("slug"), sides)
@@ -1373,13 +1386,13 @@ class FiveMPanel(QWidget):
             log_error(f"5M paper: {exc}")
 
     def fill_calls(self, calls):
-        sig = tuple((c.get("id"), c.get("status")) for c in calls[:20])
+        sig = tuple((c.get("id"), c.get("status")) for c in calls)
         if sig == self.calls_sig:
             return
         self.calls_sig = sig
         self.tbl.clearSpans()
-        self.tbl.setRowCount(len(calls[:20]))
-        for i, c in enumerate(calls[:20]):
+        self.tbl.setRowCount(len(calls))
+        for i, c in enumerate(calls):
             res = c.get("status") or ""
             vals = [datetime.fromtimestamp(c.get("t", 0)).strftime("%I:%M %p").lstrip("0"), c.get("side", ""),
                     fmt(c.get("entry"), "${:.2f}", "--"), fmt(c.get("p"), "{:.0%}", "--"),
@@ -1394,7 +1407,7 @@ class FiveMPanel(QWidget):
                     self.tbl.setItem(i, j, QTableWidgetItem(""))
                     win_ = res.startswith("WIN")
                     loss_ = res.startswith("LOSS")
-                    rc = UP if win_ else (DOWN if loss_ else LIVE)
+                    rc = UP if win_ else (DOWN if loss_ else (DIM if res == "No result" else LIVE))
                     self.tbl.setCellWidget(i, j, pill(nice(val), rc))
                 else:
                     self.tbl.setItem(i, j, QTableWidgetItem(str(val)))
@@ -2134,6 +2147,7 @@ class MainWindow(QMainWindow):
                 open_bid = round(1 - bk["ask"], 4)
         r = paper_results(list(eng.HISTORY), st, open_call, open_bid)
         self.last_paper = r
+        eng.WANT_BALANCE = self.live15() or self.live5()
         self.last_live = live_results(15, list(eng.HISTORY), st, self.live15())
         show_live(self, self.last_live)
         money = lambda x: f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
@@ -2355,7 +2369,8 @@ class MainWindow(QMainWindow):
                                   "live": "ACCENT"}.get(e.get("kind"), "")} for e in (s.get("events") or [])[-20:]],
                 "calls": [{"time": tt(c.get("t", 0)), "dir": c.get("side"), "ask": c.get("entry"),
                            "p": c.get("p"), "edge": c.get("edge"), "tau": c.get("tau"),
-                           "result": c.get("status"), "pnl": c.get("pnl")} for c in calls[:10]]}
+                           "result": str(c.get("status") or "").split(" (")[0], "pnl": c.get("pnl")}
+                          for c in f.recent_calls(12)]}
 
     def reset_paper(self):
         if QMessageBox.question(self, APP_NAME, "Reset paper trading to the starting balance and count "

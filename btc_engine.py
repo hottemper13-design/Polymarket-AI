@@ -140,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.17.0"
+BOT_VERSION = "2.20.0"
 
 
 def _data_dir() -> str:
@@ -1926,6 +1926,33 @@ def restore_stats(stats: "Stats") -> None:
                 stats.live_day += to_float(r.get("live_pnl")) or 0.0
 
 
+# Cash in the Polymarket account, read only while a bot is live (the app sets WANT_BALANCE).
+WANT_BALANCE = False
+ACCOUNT: dict = {"cash": None, "ts": 0.0}
+
+
+async def balance_loop(pm: PolyUS) -> None:
+    said = False
+    while True:
+        wait = 2.0
+        if WANT_BALANCE and pm.authed and not pm.cooling():
+            wait = 30.0
+            try:
+                r = await asyncio.to_thread(pm.client.account.balances)
+                rows = (r or {}).get("balances") or []
+                row = next((b for b in rows if b.get("currency") in (None, "", "USD")), None)
+                cash = to_float((row or {}).get("currentBalance"))
+                if cash is not None:
+                    ACCOUNT.update(cash=cash, ts=now())
+                    said = False
+            except Exception as e:
+                pm._hit(e)
+                if not said:
+                    said = True
+                    log(f"Couldn't read the Polymarket balance ({err_text(e)}) - will keep trying")
+        await asyncio.sleep(wait)
+
+
 async def main() -> None:
     global PM_AUTHED
     ensure_csv()
@@ -1945,6 +1972,7 @@ async def main() -> None:
     restore_stats(stats)
     tasks = [asyncio.create_task(ws_loop(n, u, s, p, feeds)) for n, u, s, p in FEEDS_CFG]
     tasks.append(asyncio.create_task(sampler(feeds)))
+    tasks.append(asyncio.create_task(balance_loop(pm)))
     bs = BookStream()
     tasks.append(asyncio.create_task(book_stream_loop(bs, pm)))
     tasks.append(asyncio.create_task(book_stream_loop(BOOK_5M, pm, main=bs)))

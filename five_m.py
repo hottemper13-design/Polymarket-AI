@@ -107,6 +107,40 @@ class FiveM:
             pass
         return out
 
+    _hist_cache = (None, [])
+
+    def recent_calls(self, n: int = 30) -> list:
+        """Newest calls first. The bot forgets its list when it restarts, so older ones come from its log."""
+        path = os.path.join(self.folder, "calls_5m.csv")
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            mt = None
+        if mt is not None and self._hist_cache[0] != mt:
+            calls = {}
+            try:
+                with open(path, newline="", encoding="utf-8", errors="replace") as f:
+                    for r in csv.DictReader(f):
+                        try:
+                            if r.get("event") == "CALL":
+                                start = datetime.strptime(r["window_start"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                                calls[r["call_id"]] = {
+                                    "id": r["call_id"], "slug": r["slug"], "side": r["side"], "entry": float(r["entry_ask"]),
+                                    "p": float(r["p_model"]), "edge": float(r["edge"]), "tau": round(float(r["tau"])),
+                                    "t": start.timestamp() + 300 - float(r["tau"]), "status": "No result", "pnl": None}
+                            elif r.get("event") == "SETTLE" and r.get("call_id") in calls:
+                                skipped = " (not executed)" if r.get("mode") == "LIVE_SKIPPED" else ""
+                                calls[r["call_id"]].update(status=("WIN" if str(r.get("win")) == "1" else "LOSS") + skipped,
+                                                           pnl=float(r["pnl"]))
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                self._hist_cache = (mt, sorted(calls.values(), key=lambda c: -c["t"])[:200])
+            except OSError:
+                pass                              # open in Excel, for example: keep the last list
+        now = {c.get("id"): c for c in ((self.state or {}).get("calls") or [])}
+        merged = list(now.values()) + [c for c in self._hist_cache[1] if c["id"] not in now]
+        return sorted(merged, key=lambda c: -(c.get("t") or 0))[:n]
+
     # ---- polling ----
     def start(self):
         if self.thread is None:
