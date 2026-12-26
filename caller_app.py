@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.22.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.23.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -38,7 +38,7 @@ def _self_test():
     try:
         import importlib
         os.environ["BTC_CALLER_DATA_DIR"] = tempfile.mkdtemp(prefix="btc15m_selftest_")
-        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m", "live_check", "tape_backtest", "look_font", "look_wood",
+        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m", "live_check", "tape_backtest", "look_font", "look_wood", "sounds",
                     "websockets", "httpx", "nacl.signing", "polymarket_us", "btc_engine", "updater"):
             importlib.import_module(mod)
         if IS_MAC:
@@ -90,6 +90,7 @@ import phone_server as phone                                    # noqa: E402
 import live_check                                               # noqa: E402
 import look_font                                                # noqa: E402
 import look_wood                                                # noqa: E402
+import sounds                                                   # noqa: E402
 import tape_backtest                                            # noqa: E402
 import five_m                                                   # noqa: E402
 
@@ -178,7 +179,7 @@ def caps(text):
 APP_DEFAULTS = {
     "NTFY_ENABLED": False, "NTFY_SERVER": "https://ntfy.sh", "NTFY_TOPIC": "",
     "ALERT_HEADSUP": True, "ALERT_STRONG": True, "ALERT_PRICED_IN": True, "ALERT_EXIT": True, "ALERT_RESULTS": False,
-    "SOUND": True, "CHECK_UPDATES": True, "AUTO_INSTALL_UPDATES": True, "UPDATE_REPO": "",
+    "SOUND": True, "SOUND_VOLUME": 70, "CHECK_UPDATES": True, "AUTO_INSTALL_UPDATES": True, "UPDATE_REPO": "",
     "KEEP_IN_TRAY": True, "SHOW_DETAILS": True, "SKIPPED_UPDATE": "",
     "PAPER_BANKROLL": 100.0, "PAPER_STAKE": 10.0, "PAPER_TAKE": "all calls",
     "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
@@ -524,6 +525,37 @@ class Card(QFrame):
         p.drawPath(plate)
         p.setPen(QPen(QColor("#94774a"), 2))
         p.drawLine(QPointF(c + 1, 1.5), QPointF(w - 1, 1.5))
+
+
+class Toast(Wood):
+    """A note in the bottom-right corner: click it to open the app. Goes away by itself."""
+    RAIL = 0
+
+    def __init__(self, win, title, body, sec):
+        super().__init__()
+        self.win = win
+        self.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedWidth(400)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(9, 9, 9, 9)
+        card = Card()
+        words = caps(title).replace(":", " ").split()
+        col = UP if "WIN" in words else DOWN if "LOSS" in words else UP if "UP" in words else DOWN if "DOWN" in words else TEXT
+        card.lay.addWidget(lbl(caps(title), css=f"{HEAD}font-size:25px;color:{col};", wrap=True))
+        if body:
+            card.lay.addWidget(lbl(body, wrap=True))
+        lay.addWidget(card)
+        self.adjustSize()
+        area = (win.screen() or QApplication.primaryScreen()).availableGeometry()
+        self.move(area.right() - self.width() - 16, area.bottom() - self.height() - 16)
+        QTimer.singleShot(sec * 1000, self.close)
+
+    def mousePressEvent(self, _):
+        self.close()
+        self.win.show_normal()
 
 
 class StatBox(QFrame):
@@ -1467,6 +1499,7 @@ SPEC = {
         ("ALERT_EXIT", "Alert when the advisor says EXIT EARLY", "bool", None),
         ("ALERT_RESULTS", "Alert with each call's result", "bool", None),
         ("SOUND", "Play a sound on alerts", "bool", None),
+        ("SOUND_VOLUME", "Sound volume (%)", "int", (0, 100)),
     ],
     "Paper": [
         ("PAPER_BANKROLL", "Starting balance ($)", "float", (1, 1_000_000, 50, 2)),
@@ -1548,6 +1581,14 @@ class SettingsDialog(QDialog):
                               "topic above, Subscribe. Then tick the box and press Send test.")
                 note.setWordWrap(True)
                 form.addRow(note)
+                row = QHBoxLayout()
+                for text, name in (("Heads-up", "headsup"), ("Up", "up"), ("Down", "down"), ("Win", "win"),
+                                   ("Loss", "loss"), ("Exit", "exit")):
+                    b = QPushButton(text)
+                    b.clicked.connect(lambda _=False, n=name: sounds.play(n))
+                    row.addWidget(b)
+                form.addRow(lbl("Hear each sound (at the saved volume):", "dim"))
+                form.addRow(row)
                 test = QPushButton("Send test notification")
                 test.clicked.connect(self.send_test)
                 form.addRow(test)
@@ -1820,6 +1861,8 @@ class MainWindow(QMainWindow):
         self.downloading = False
         self.install_when_ready = False
         self.install_soon = False
+        self.toast = None
+        sounds.setup(str(DATA_DIR), self.settings.get("SOUND_VOLUME", 70))
 
         root = Wood()
         self.setCentralWidget(root)
@@ -2459,11 +2502,22 @@ class MainWindow(QMainWindow):
         if not self.wants(kind):
             return
         if self.settings.get("SOUND"):
-            play_sound()
-        if self.tray:                     # Windows notification, even with the window open
-            self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 10000)
+            if not sounds.play(sounds.for_alert(kind, title)):
+                play_sound()
+        self.pop_up(title, body)
         if kind in ("headsup", "call_strong", "call_pricedin", "call5m") and self.isMinimized():
             self.show_normal()
+
+    def pop_up(self, title, body, sec=10):
+        """Our own note in the corner of the screen (the Windows one always adds the Windows sound)."""
+        if IS_MAC:
+            if self.tray:
+                self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, sec * 1000)
+            return
+        if self.toast:
+            self.toast.close()
+        self.toast = Toast(self, title, body, sec)
+        self.toast.show()
 
     def wants(self, kind):
         st = self.settings
@@ -2500,6 +2554,7 @@ class MainWindow(QMainWindow):
                 old = (self.phone.port if self.phone else None)
                 write_settings(fresh)
                 self.events.appendPlainText("Settings saved and applied.")
+                sounds.setup(str(DATA_DIR), fresh.get("SOUND_VOLUME", 70))
                 self.sync_5m_amount(confirm=dlg.confirm5)
                 newdir = fresh.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR))
                 if newdir != self.five.folder:
@@ -2666,6 +2721,8 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             pass
         self.quitting = True
+        if self.toast:
+            self.toast.close()
         if self.tray:
             self.tray.hide()
         self.server.close()
@@ -2695,9 +2752,8 @@ class MainWindow(QMainWindow):
         if not self.quitting and self.tray and self.settings.get("KEEP_IN_TRAY"):
             event.ignore()
             self.hide()
-            self.tray.showMessage(APP_NAME, "Still watching BTC in the background. "
-                                  + ("Press Cmd+Q to quit." if IS_MAC else "Right-click the tray icon to quit."),
-                                  QSystemTrayIcon.MessageIcon.Information, 4000)
+            self.pop_up("Still watching BTC", "Running in the background. "
+                        + ("Press Cmd+Q to quit." if IS_MAC else "Right-click the tray icon to quit."), 5)
             return
         event.accept()
         if not self.quitting:
