@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.25.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.26.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -185,7 +185,7 @@ APP_DEFAULTS = {
     "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
     "PHONE_ENABLED": True, "PHONE_PORT": 8792, "PHONE_TOKEN": "",
     "FIVE_M_ENABLED": True, "FIVE_M_DIR": "", "FIVE_M_AUTOSTART": True, "ALERT_5M": True,
-    "PAPER5_BANKROLL": 100.0, "PAPER5_STAKE": 10.0, "PAPER5_START": "", "LIVE5_DAILY_LOSS": 10.0,
+    "PAPER5_BANKROLL": 100.0, "PAPER5_STAKE": 10.0, "PAPER5_START": "", "LIVE5_DAILY_LOSS": 10.0, "LIVE5_SLIP": 3,
 }
 
 
@@ -1275,18 +1275,17 @@ class FiveMPanel(QWidget):
         stake, loss = float(st.get("PAPER5_STAKE") or 10), float(st.get("LIVE5_DAILY_LOSS") or 10)
         box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME,
                           "Turn on LIVE trading for the 5-minute bot?\n\n"
-                          f"It will place real orders on Polymarket US: up to ${stake:,.2f} on every call, bought at the "
-                          "call price or skipped, and held to the end.\n\n"
+                          f"It will place real orders on Polymarket US: up to ${stake:,.2f} on every call, bought at "
+                          f"the call price or up to {st.get('LIVE5_SLIP', 3)}¢ more, else skipped, and held to the end.\n\n"
                           f"It stops for the day once real losses reach ${loss:,.2f}. One trade can lose more than that "
                           "if the amount is bigger. This is separate from the 15-minute bot's stop.\n\n"
-                          "This bot has never placed a real order, and it only just switched to live prices, so its "
-                          "past results don't show how it will do. $1 per trade is the safest way to start.",
+                          "Past results don't show how it will do. $1 per trade is the safest way to start.",
                           QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
         box.button(QMessageBox.StandardButton.Yes).setText(f"Turn on, ${stake:,.0f} per trade")
         if box.exec() != QMessageBox.StandardButton.Yes:
             return
-        r = f.ask("/api/stake", {"stake": stake, "daily_loss": loss})      # the amount first, then live
+        r = f.ask("/api/stake", {"stake": stake, "daily_loss": loss, "slip": float(st.get("LIVE5_SLIP", 3)) / 100})      # the amount first, then live
         if r.get("ok"):
             r = f.ask("/api/mode", {"mode": "LIVE_TRADE", "confirm": "LIVE"})
         say("Live trading is on for the 5-minute bot. It restarts now and is ready in a few seconds. "
@@ -1519,6 +1518,7 @@ SPEC = {
         ("PAPER5_BANKROLL", "5M paper: starting balance ($)", "float", (1, 1_000_000, 50, 2)),
         ("PAPER5_STAKE", "5M amount per call, paper and live ($, includes fee)", "float", (1, 100_000, 5, 2)),
         ("LIVE5_DAILY_LOSS", "5M daily loss stop, real money only ($)", "float", (1, 100_000, 5, 2)),
+        ("LIVE5_SLIP", "5M live: may pay up to this much over the call price (cents)", "int", (0, 5)),
     ],
     "App": [
         ("CHECK_UPDATES", "Check GitHub for updates", "bool", None),
@@ -1735,7 +1735,7 @@ class SettingsDialog(QDialog):
             if not real_money_ok(self, v["PAPER_STAKE"], v["MAX_DAILY_LOSS"]):
                 return
         self.confirm5 = False
-        if self.parent() and self.parent().live5() and changed("PAPER5_STAKE", "LIVE5_DAILY_LOSS"):
+        if self.parent() and self.parent().live5() and changed("PAPER5_STAKE", "LIVE5_DAILY_LOSS", "LIVE5_SLIP"):
             if not real_money_ok(self, v["PAPER5_STAKE"], v["LIVE5_DAILY_LOSS"], "5-minute"):
                 return
             self.confirm5 = True
@@ -2178,10 +2178,12 @@ class MainWindow(QMainWindow):
         cfg, now = s.get("settings") or {}, time.time()
         stake, loss = float(self.settings.get("PAPER5_STAKE") or 10), float(self.settings.get("LIVE5_DAILY_LOSS") or 10)
         same = abs((cfg.get("MAX_RISK_PER_TRADE") or 0) - stake) < 1e-6 and abs((cfg.get("DAILY_LOSS_LIMIT") or 0) + loss) < 1e-6
+        slip = float(self.settings.get("LIVE5_SLIP", 3)) / 100
+        same = same and abs(cfg.get("LIVE_SLIP", slip) - slip) < 1e-6      # versions before v5 don't have it
         if not self.five.ok or not cfg or same or self.five.version() < 3 or (not confirm and now < getattr(self, "_sync5_next", 0)):
             return
         self._sync5_next = now + 15
-        body = {"stake": stake, "daily_loss": loss, **({"confirm": "LIVE"} if confirm else {})}
+        body = {"stake": stake, "daily_loss": loss, "slip": slip, **({"confirm": "LIVE"} if confirm else {})}
         threading.Thread(target=self.five.post, args=("/api/stake", body), daemon=True).start()
 
     def refresh_paper(self, s):

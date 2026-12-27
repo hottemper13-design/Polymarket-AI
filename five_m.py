@@ -177,10 +177,10 @@ class FiveM:
             return 0
 
     def _feed_loop(self):
-        """Give the 5M bot live prices: every change of the order book (at most 5 a second), and at least
+        """Give the 5M bot live prices: every change of the order book (at most about 30 a second), and at least
         once a second. The web address it polls by itself can be up to 30 seconds old."""
         sess, sent, sent_at = requests.Session(), None, 0.0
-        while not self._stop.wait(0.2):
+        while not self._stop.wait(0.03):
             try:
                 s = self.follow.stream if self.follow else None
                 bk, slug = (s.book, s.slug) if s else (None, None)
