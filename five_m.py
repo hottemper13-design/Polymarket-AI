@@ -256,6 +256,23 @@ class FiveM:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": f"The 5-minute bot didn't answer ({type(e).__name__})."}
 
+    def update_ready(self, now: float = None) -> str:
+        """The version waiting to be installed, if this is a safe moment to restart the bot, else "".
+        Safe: early in a round (calls open with 150 s left), nothing called this round, every earlier call
+        settled, and no pause after a losing streak (the bot would forget that pause)."""
+        now, s = now or time.time(), self.state or {}
+        v = (s.get("update") or {}).get("ready")
+        w = (s.get("live") or {}).get("window") or {}
+        if not v or not self.ok or now - self.last_ok > 3 or s.get("open_trade") or s.get("cooldown"):
+            return ""
+        left = (w.get("end") or 0) + (-(s.get("clock_offset") or 0.0)) - now
+        if not 200 < left < 292:
+            return ""
+        for c in s.get("calls") or []:
+            if c.get("win") is None and now - (c.get("t") or 0) < 1800:
+                return ""
+        return v
+
     def post(self, path: str, body: dict = None) -> str:
         try:
             r = self._sess.post(self.base() + path, json=body or {}, timeout=15)

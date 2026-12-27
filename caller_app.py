@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.26.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.27.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -1382,7 +1382,8 @@ class FiveMPanel(QWidget):
         self.b_ready.setVisible(bool(ready))
         self.b_ready.setText(f"Update 5M to {ready}")
         self.status.setText(f"<span style='color:{DOWN}'>&#9679;</span> The 5M bot hit its daily loss stop." if s.get("breaker")
-                            else f"5M update {ready} is ready.")
+                            else f"5M update {ready} is ready"
+                            + (". It installs by itself between calls." if self.win.settings.get("AUTO_INSTALL_UPDATES") else "."))
         self.banner.setVisible(bool(ready or s.get("breaker")))
 
         cfg, w, m = s.get("settings") or {}, live.get("window") or {}, live.get("model") or {}
@@ -1522,7 +1523,7 @@ SPEC = {
     ],
     "App": [
         ("CHECK_UPDATES", "Check GitHub for updates", "bool", None),
-        ("AUTO_INSTALL_UPDATES", "Install updates automatically (between calls)", "bool", None),
+        ("AUTO_INSTALL_UPDATES", "Install app and 5M updates automatically (between calls)", "bool", None),
         ("UPDATE_REPO", "Update source (owner/repo; blank = built-in)", "str", None),
         ("KEEP_IN_TRAY", f"Keep running in the {'menu bar' if IS_MAC else 'system tray'} when closed", "bool", None),
         ("RESEARCH_LOG", "Save research data so the strategy can be improved (recommended)", "bool", None),
@@ -2268,8 +2269,23 @@ class MainWindow(QMainWindow):
         eng.notify("result5m", f"5M {c.get('status')}: {c.get('side')} call",
                    f"P&L {pnl:+.2f}" if isinstance(pnl, (int, float)) else "")
 
+    def five_update_tick(self):
+        """Install a waiting 5M update by itself at a quiet moment (at most 3 tries per version, 10 min apart)."""
+        if not self.settings.get("AUTO_INSTALL_UPDATES") or eng.HANDED_OVER:
+            return
+        v = self.five.update_ready()
+        seen, tries, last = getattr(self, "five_upd", ("", 0, 0.0))
+        if seen != v:
+            tries, last = 0, 0.0
+        if not v or tries >= 3 or time.time() - last < 600:
+            return
+        self.five_upd = (v, tries + 1, time.time())
+        eng.log(f"5M: installing update {v} between calls")
+        threading.Thread(target=lambda: eng.log(f"5M: {self.five.post('/api/update')}"), daemon=True).start()
+
     def five_tick(self):
         """Auto-start the 5M engine if it isn't running (and again if it stays down)."""
+        self.five_update_tick()
         st = self.settings
         if not st.get("FIVE_M_ENABLED", True) or not st.get("FIVE_M_AUTOSTART", True) or self.five.ok:
             return
