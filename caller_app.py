@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.28.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.29.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -1070,6 +1070,7 @@ def paper_card(page, stake, on_reset, title):
     mv.setContentsMargins(0, 4, 0, 0)
     r2 = QHBoxLayout()
     for b in (page.p_roi, page.p_avg, page.p_dd):
+        b.setMinimumHeight(42)
         r2.addWidget(b, 1)
     mv.addLayout(r2)
     r3 = QHBoxLayout()
@@ -1198,6 +1199,51 @@ class LogDialog(QDialog):
         QVBoxLayout(self).addWidget(tabs)
 
 
+def compare_note(c):
+    """The line under the old-against-new test, for the window and the phone."""
+    a, b = c["rules"]
+    if min(a["n"], b["n"]) >= c["target"]:
+        first = f"Both have {c['target']} calls: enough to judge."
+    else:
+        first = f"{a['n']} and {b['n']} of {c['target']} calls."
+    return (f"{first} Paper only, ${c['stake']:.0f} a trade. Market expected = wins the prices paid point to; "
+            "rules with real skill win clearly more than that.")
+
+
+class CompareCard(Card):
+    """Old and new 5M rules on the same rounds."""
+    def __init__(self):
+        super().__init__("Old rules vs new rules")
+        g = QGridLayout()
+        g.setHorizontalSpacing(14)
+        g.setVerticalSpacing(6)
+        for j, t in enumerate(("", "Won / lost", "Market expected", "Profit", "If real")):
+            g.addWidget(lbl(t, css=f"color:{DIM};font-size:9pt;"), 0, j)
+            g.setColumnStretch(j, 1)
+        self.cells = [[lbl("--", css="font-size:11pt;font-weight:600;") for _ in range(5)] for _ in range(2)]
+        for i, row in enumerate(self.cells):
+            for j, w in enumerate(row):
+                g.addWidget(w, i + 1, j)
+        self.lay.addLayout(g)
+        self.note = lbl("", css=f"color:{DIM};font-size:9pt;", wrap=True)
+        self.lay.addWidget(self.note)
+        self.hide()
+
+    def show_result(self, c):
+        self.setVisible(bool(c))
+        if not c:
+            return
+        for row, r in zip(self.cells, c["rules"]):
+            n = r["n"]
+            row[0].setText(r["name"])
+            row[1].setText(f"{r['wins']} / {r['losses']}" + (" +1 open" if r["open"] else ""))
+            row[2].setText(f"{r['expected']:.0f} / {n - r['expected']:.0f}" if n else "--")
+            for w, v in ((row[3], r["paper"]), (row[4], r["live"])):
+                w.setText(f"{'+' if v >= 0 else '-'}${abs(v):,.2f}" if n else "--")
+                w.setStyleSheet("font-size:11pt;font-weight:600;" + (f"color:{UP if v >= 0 else DOWN};" if n else ""))
+        self.note.setText(compare_note(c))
+
+
 class FiveMPanel(QWidget):
     """Live view of the 5M Poly AI engine (it keeps running as its own program)."""
     def __init__(self, win):
@@ -1244,6 +1290,8 @@ class FiveMPanel(QWidget):
         self.b_live.clicked.connect(self.toggle_live)
         self.live_row.addWidget(self.b_live)
         right.addWidget(pc)
+        self.cmp = CompareCard()
+        right.addWidget(self.cmp)
         kc = Card("Recent calls")
         self.tbl = calls_table()
         kc.lay.addWidget(self.tbl)
@@ -1414,6 +1462,7 @@ class FiveMPanel(QWidget):
         sides = live.get("sides") or {}
         for box, x in ((self.s_up, sides.get("UP") or {}), (self.s_down, sides.get("DOWN") or {})):
             box.set(x.get("ask"), x.get("bid"), x.get("p"), x.get("fee"))
+        self.cmp.show_result(s.get("compare"))
         self.fill_calls(f.recent_calls())
         self.fill_log(s.get("events") or [])
         try:
@@ -2437,7 +2486,9 @@ class MainWindow(QMainWindow):
                                             "Waiting for the 5M bot on your PC", "", ["wait"] * 5)
         sg = m.get("sigma1")
         prices = [q for q in list(f.prices) if q[0] >= (w.get("start") or 0) - 40]
-        return {"ok": f.ok, "call": {"head": nice(head), "sub": sub, "extra": extra,
+        cmp = s.get("compare")
+        return {"ok": f.ok, "cmp": {"rules": cmp["rules"], "note": compare_note(cmp)} if cmp else None,
+                "call": {"head": nice(head), "sub": sub, "extra": extra,
                                      "color": {UP: "UP", DOWN: "DOWN", WARN: "WARN", LIVE: "LIVE"}.get(col, "DIM")},
                 "gates": gates, "w0": w.get("start"), "w1": w.get("end"),
                 "emax": int(cfg.get("TAU_MAX", 150)), "emin": int(cfg.get("TAU_MIN", 20)),
