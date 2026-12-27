@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.27.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.28.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -179,7 +179,7 @@ def caps(text):
 APP_DEFAULTS = {
     "NTFY_ENABLED": False, "NTFY_SERVER": "https://ntfy.sh", "NTFY_TOPIC": "",
     "ALERT_HEADSUP": True, "ALERT_STRONG": True, "ALERT_PRICED_IN": True, "ALERT_EXIT": True, "ALERT_RESULTS": False,
-    "SOUND": True, "SOUND_VOLUME": 70, "CHECK_UPDATES": True, "AUTO_INSTALL_UPDATES": True, "UPDATE_REPO": "",
+    "SOUND": True, "SOUND_VOLUME": 70, "MUTED": False, "CHECK_UPDATES": True, "AUTO_INSTALL_UPDATES": True, "UPDATE_REPO": "",
     "KEEP_IN_TRAY": True, "SHOW_DETAILS": True, "SKIPPED_UPDATE": "",
     "PAPER_BANKROLL": 100.0, "PAPER_STAKE": 10.0, "PAPER_TAKE": "all calls",
     "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
@@ -1900,6 +1900,11 @@ class MainWindow(QMainWindow):
         self.update_btn.setObjectName("update")
         self.update_btn.clicked.connect(self.on_update_button)
         hl.addWidget(self.update_btn)
+        self.mute_btn = QPushButton("MUTE")
+        self.mute_btn.setCheckable(True)
+        self.mute_btn.clicked.connect(self.on_mute)
+        hl.addWidget(self.mute_btn)
+        self.show_mute()
         self.details_btn = QPushButton("DETAILS")
         self.details_btn.setCheckable(True)
         self.details_btn.setToolTip("Show or hide the entry checks and extra numbers")
@@ -2038,6 +2043,25 @@ class MainWindow(QMainWindow):
         simple_columns(self.calls_tbl, on)
         self.five_panel.set_details(on)
         self.update_btn.setVisible(on or bool(self.update_info))
+
+    def show_mute(self):
+        on = bool(self.settings.get("MUTED"))
+        self.mute_btn.setChecked(on)
+        self.mute_btn.setText("MUTED" if on else "MUTE")
+        self.mute_btn.setStyleSheet(f"color:{WARN};" if on else "")
+        self.mute_btn.setToolTip("Sounds are off on this computer. Click to turn them back on." if on else
+                                 "Turn off all sounds on this computer. Calls, trades and phone alerts keep going.")
+
+    def on_mute(self, on):
+        """Silence this computer until switched back, also through updates and restarts."""
+        self.settings["MUTED"] = bool(on)
+        self.show_mute()
+        if on:
+            sounds.stop()
+        try:
+            write_settings(self.settings)
+        except OSError as e:
+            log_error(f"mute save: {e}")
 
     def on_details(self, on):
         self.set_details(on)
@@ -2521,7 +2545,7 @@ class MainWindow(QMainWindow):
     def on_alert(self, kind, title, body):
         if not self.wants(kind):
             return
-        if self.settings.get("SOUND"):
+        if self.settings.get("SOUND") and not self.settings.get("MUTED"):
             if not sounds.play(sounds.for_alert(kind, title)):
                 play_sound()
         self.pop_up(title, body)
@@ -2531,7 +2555,7 @@ class MainWindow(QMainWindow):
     def pop_up(self, title, body, sec=10):
         """Our own note in the corner of the screen (the Windows one always adds the Windows sound)."""
         if IS_MAC:
-            if self.tray:
+            if self.tray and not self.settings.get("MUTED"):       # the Mac's own note can make a sound
                 self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, sec * 1000)
             return
         if self.toast:

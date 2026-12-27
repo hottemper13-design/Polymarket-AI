@@ -117,3 +117,13 @@ def play(name: str) -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def stop() -> None:
+    """Cut off a sound that is playing now."""
+    if sys.platform == "win32":
+        import winsound
+        try:
+            winsound.PlaySound(None, winsound.SND_PURGE)
+        except RuntimeError:
+            pass
