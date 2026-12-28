@@ -140,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.29.0"
+BOT_VERSION = "2.30.0"
 
 
 def _data_dir() -> str:
@@ -1956,6 +1956,48 @@ async def balance_loop(pm: PolyUS) -> None:
         await asyncio.sleep(wait)
 
 
+# Polymarket's own 60-second average of Bitcoin, one print a second. The print just before a round opens is its
+# price to beat, and the last print of the round decides it. Shown in the app; calls don't use it.
+AVG60: dict[int, float] = {}
+
+
+def avg_line(since: float) -> list:
+    """The official average from `since` on, as (second, price)."""
+    return sorted((s, v) for s, v in list(AVG60.items()) if s >= since)
+
+
+def avg_now() -> Optional[float]:
+    """The newest official average, or None when it is more than 15 seconds old."""
+    last = max(list(AVG60), default=0)
+    return AVG60.get(last) if now() - last < 15 else None
+
+
+async def avg_loop(pm: PolyUS) -> None:
+    said = False
+    while True:
+        if not pm.cooling():
+            t = int(now())
+            last = max(AVG60, default=0)
+            try:
+                r = await asyncio.to_thread(pm.client.get, "/v1/asset-prices/history", query={
+                    "assets": ["crypto:btc"], "from": max(last - 5, t - 1100), "to": 0,
+                    "bucket": "ASSET_PRICE_BUCKET_1S"})
+                for s in (r or {}).get("series") or []:
+                    for c in s.get("candles") or []:
+                        sec, px = int(to_float(c.get("timestamp")) or 0), to_float(c.get("close"))
+                        if sec and px:
+                            AVG60[sec] = px
+                for k in [k for k in AVG60 if k < t - 1300]:
+                    del AVG60[k]
+                said = False
+            except Exception as e:
+                pm._hit(e)
+                if not said:
+                    said = True
+                    log(f"Couldn't read Polymarket's 60-second average ({err_text(e)}) - will keep trying")
+        await asyncio.sleep(3.0 if not said else 10.0)
+
+
 async def main() -> None:
     global PM_AUTHED
     ensure_csv()
@@ -1976,6 +2018,7 @@ async def main() -> None:
     tasks = [asyncio.create_task(ws_loop(n, u, s, p, feeds)) for n, u, s, p in FEEDS_CFG]
     tasks.append(asyncio.create_task(sampler(feeds)))
     tasks.append(asyncio.create_task(balance_loop(pm)))
+    tasks.append(asyncio.create_task(avg_loop(pm)))
     bs = BookStream()
     tasks.append(asyncio.create_task(book_stream_loop(bs, pm)))
     tasks.append(asyncio.create_task(book_stream_loop(BOOK_5M, pm, main=bs)))

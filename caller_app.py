@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.29.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.30.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -681,7 +681,8 @@ class PriceChart(QWidget):
             return
         emax, emin = s.get("eval_max", 240), s.get("eval_min", 65)
         t0, t1 = w0 - 120, w1
-        ys = [px for _, px in series] + ([strike] if strike else [])
+        avg = [q for q in eng.avg_line(t0) if q[0] <= t1]
+        ys = [px for _, px in series + avg] + ([strike] if strike else [])
         lo, hi = min(ys), max(ys)
         pad = max((hi - lo) * 0.12, 15.0)
         lo, hi = lo - pad, hi + pad
@@ -701,6 +702,13 @@ class PriceChart(QWidget):
         if strike:
             p.setPen(QPen(QColor("#b3a897"), 1.6, Qt.PenStyle.DashLine))
             p.drawLine(QPointF(r.left(), Y(strike)), QPointF(r.right(), Y(strike)))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if len(avg) > 1:                           # the official 60-second average, which decides the round
+            path = QPainterPath(QPointF(X(avg[0][0]), Y(avg[0][1])))
+            for t, v in avg[1:]:
+                path.lineTo(X(t), Y(v))
+            p.setPen(QPen(QColor(LIVE), 2.2))
+            p.drawPath(path)
         last = series[-1][1]
         col = QColor(UP if (strike is None or last >= strike) else DOWN)
         path = QPainterPath(QPointF(X(series[0][0]), Y(series[0][1])))
@@ -712,6 +720,12 @@ class PriceChart(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(col)
         p.drawRect(QRectF(X(series[-1][0]) - 5, Y(last) - 5, 10, 10))
+        x = r.right() - 4                          # what the two lines are
+        for name, c in (("60-SEC AVG", QColor(LIVE)), ("PRICE", col)):
+            x -= p.fontMetrics().horizontalAdvance(name)
+            p.setPen(c)
+            p.drawText(QPointF(x, r.top() + 14), name)
+            x -= 14
         if strike:                                 # drawn last, on its own backing, so the line can't cross it
             tag = f"PRICE TO BEAT {strike:,.2f}"
             box = QRectF(r.left(), Y(strike) - 23, p.fontMetrics().horizontalAdvance(tag) + 14, 19)
@@ -731,6 +745,18 @@ def pill(text, color, filled=False):
     w = QLabel(caps(text))
     w.setStyleSheet(f"QLabel {{ color:{color}; padding:0 3px; {HEAD} font-size:19px; background:transparent; }}")
     return w
+
+
+def show_avg(box, target):
+    """Polymarket's 60-second average, green above the price to beat and red below."""
+    v = eng.avg_now()
+    box.set(fmt(v, "{:,.2f}", "--"), (UP if v >= target else DOWN) if v and target else None)
+
+
+def avg_box():
+    b = StatBox("60-sec average")
+    b.setToolTip("Polymarket's own average of the last 60 seconds. Its value when the round ends decides the winner.")
+    return b
 
 
 class Clock(QLabel):
@@ -1271,7 +1297,8 @@ class FiveMPanel(QWidget):
 
         self.t_spot, self.t_ptb, self.t_dist = StatBox("BTC price"), StatBox("Price to beat"), StatBox("Distance")
         self.t_sig = StatBox("σ 1-min  ·  Z")
-        self.hero = hero_card((self.t_spot, self.t_ptb, self.t_dist, self.t_sig))
+        self.t_avg = avg_box()
+        self.hero = hero_card((self.t_spot, self.t_avg, self.t_ptb, self.t_dist, self.t_sig))
         left.addWidget(self.hero)
 
         self.s_up, self.s_down = SideCard("UP"), SideCard("DOWN")
@@ -1452,6 +1479,7 @@ class FiveMPanel(QWidget):
         est = ptb and w.get("ptb_source") not in ("official", "")
         self.t_spot.set(fmt(spot, "{:,.2f}", "--"))
         self.t_ptb.set(fmt(ptb, "{:,.2f}", "--") + ("  est." if est else ""), WARN if est else None)
+        show_avg(self.t_avg, ptb)
         d = (spot - ptb) if spot and ptb else None
         self.t_dist.set(fmt(d, "{:+,.2f}", "--"), (UP if d >= 0 else DOWN) if d is not None else None)
         sg = m.get("sigma1")
@@ -1975,7 +2003,8 @@ class MainWindow(QMainWindow):
         # ---- the call
         self.box_spot, self.box_ptb, self.box_dist = StatBox("BTC price"), StatBox("Price to beat"), StatBox("Distance")
         self.box_sig = StatBox("σ 1-min  ·  Z")
-        hero = hero_card((self.box_spot, self.box_ptb, self.box_dist, self.box_sig))
+        self.box_avg = avg_box()
+        hero = hero_card((self.box_spot, self.box_avg, self.box_ptb, self.box_dist, self.box_sig))
         self.hero = hero
         self.count_lbl, self.round_lbl, self.call_big, self.call_sub, self.advisor_lbl = \
             hero.clock, hero.window, hero.verdict, hero.sub, hero.extra
@@ -2208,6 +2237,7 @@ class MainWindow(QMainWindow):
         stype = s.get("strike_type") or ""
         self.box_ptb.set(fmt(strike, "{:,.2f}", "--") + ("" if stype == "OFFICIAL" or not strike else "  est."),
                          WARN if strike and stype != "OFFICIAL" else None)
+        show_avg(self.box_avg, strike)
         dist = (spot - strike) if (spot and strike) else None
         self.box_dist.set(fmt(dist, "{:+,.2f}", "--"), (UP if dist >= 0 else DOWN) if dist is not None else None)
         sig = s.get("sigma_1m")
@@ -2442,6 +2472,7 @@ class MainWindow(QMainWindow):
             "drivers": s.get("drivers") or {}, "feeds": s.get("feed_list") or [],
             "calls": calls, "events": evs, "m5": self.five_summary(),
             "series": [p for i, p in enumerate(series) if i % 3 == 0 or i == len(series) - 1],
+            "avg": eng.avg_now(), "avgline": eng.avg_line((s.get("w_start") or 0) - 120)[::-4][::-1],
         }
 
     @staticmethod
@@ -2494,6 +2525,7 @@ class MainWindow(QMainWindow):
                 "emax": int(cfg.get("TAU_MAX", 150)), "emin": int(cfg.get("TAU_MIN", 20)),
                 "sg": sg * 60 ** 0.5 if sg is not None else None, "z": m.get("z"),
                 "series": prices[::max(1, len(prices) // 250)] + prices[-1:],
+                "avg": eng.avg_now(), "avgline": eng.avg_line((w.get("start") or 0) - 40)[::-2][::-1],
                 "end": (w.get("end") or 0) - (s.get("clock_offset") or 0), "p_up": (live.get("model") or {}).get("p_up"),
                 "window_short": f"{tt(w['start'])} – {tt(w['end'])}" if w.get("start") else "",
                 "spot": live.get("spot"), "ptb": w.get("ptb"), "ptb_official": w.get("ptb_source") in ("official", None, ""),
