@@ -127,7 +127,7 @@ ICON_PNG = _b64.b64decode("""iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAeuEl
 
 LOCKED_HTML = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <body style="background:#0f0b08;color:#f5eee1;font:16px Segoe UI,system-ui,sans-serif;padding:30px">
-<h2>15M Poly AI</h2><p>This link is missing its key. Open the full link from
+<h2>Ironwood</h2><p>This link is missing its key. Open the full link from
 the app (Settings &rarr; Phone) or tap <b>Send link to my phone</b> there.</p></body>"""
 
 PAGE_HTML = r"""<!doctype html>
@@ -136,11 +136,11 @@ PAGE_HTML = r"""<!doctype html>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Poly AI">
+<meta name="apple-mobile-web-app-title" content="Ironwood">
 <meta name="theme-color" content="#0f0b08">
 <meta name="format-detection" content="telephone=no">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<title>Poly AI</title>
+<title>Ironwood</title>
 <style>
 @font-face{font-family:PolyHead;src:url(data:font/woff2;base64,__HEAD_FONT__) format("woff2");font-weight:100 900}
 :root{--wood:url(data:image/jpeg;base64,__WOOD__);--bg:#0f0b08;--panel:#1a1714;--panel2:#2c2722;--line:#443b31;--text:#f5eee1;--dim:#b3a897;
@@ -190,7 +190,7 @@ nav button.on{border-top-color:var(--iron);background:rgba(15,11,8,.6);color:var
 nav button:focus-visible,summary:focus-visible{outline:2px solid var(--live);outline-offset:-3px}
 @media(prefers-reduced-motion:reduce){.odds i{transition:none}}
 </style></head><body>
-<header><b>Poly AI</b><span id="mode">Call only</span><span id="conn">Connecting…</span></header>
+<header><b>Ironwood</b><span id="mode">Call only</span><span id="conn">Connecting…</span></header>
 <main><section class="page" id="p15"></section><section class="page" id="p5"></section></main>
 <nav><button id="t15"><span>15 min</span><small id="tv15">&nbsp;</small></button><button id="t5"><span>5 min</span><small id="tv5">&nbsp;</small></button></nav>
 <script>

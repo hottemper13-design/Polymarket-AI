@@ -22,12 +22,14 @@ EXE_NAME = "5M Poly AI.exe"
 
 
 def default_dir(data_dir: str) -> str:
-    """5M Poly AI's folder: a sibling of this app's folder (Documents\\Trading\\5M Poly AI)."""
-    parent = os.path.dirname(os.path.abspath(data_dir))
-    for name in ("5M Poly AI", "5M-Poly-AI", "Polymarket 5M AI"):
-        p = os.path.join(parent, name)
-        if os.path.isdir(p):
-            return p
+    """5M Poly AI's folder: next to this app's folder, inside it, or one level up."""
+    here = os.path.abspath(data_dir)
+    parent = os.path.dirname(here)
+    for base in (parent, here, os.path.dirname(parent)):
+        for name in ("5M Poly AI", "5M-Poly-AI", "Polymarket 5M AI"):
+            p = os.path.join(base, name)
+            if os.path.isdir(p):
+                return p
     return os.path.join(parent, "5M Poly AI")
 
 

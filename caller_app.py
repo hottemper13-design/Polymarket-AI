@@ -23,8 +23,8 @@ if IS_MAC:
     import mac_support
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
-APP_NAME = "15M Poly AI"
-APP_VERSION = "2.31.0"                    # stamped from the git tag by the release build
+APP_NAME = "Ironwood"
+APP_VERSION = "2.32.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -1620,10 +1620,10 @@ SPEC = {
         ("PHONE_PORT", "Port", "int", (1024, 65535)),
     ],
     "5M": [
-        ("FIVE_M_ENABLED", "Show 5M Poly AI in this app", "bool", None),
+        ("FIVE_M_ENABLED", "Show the 5-minute market in this app", "bool", None),
         ("FIVE_M_AUTOSTART", "Start the 5M engine automatically if it isn't running", "bool", None),
         ("ALERT_5M", f"Alert on 5M calls (sound, {'Mac' if IS_MAC else 'Windows'}, phone)", "bool", None),
-        ("FIVE_M_DIR", "5M Poly AI folder (blank = the built-in one)" if IS_MAC else "5M Poly AI folder (blank = Documents\\Trading\\5M Poly AI)", "str", None),
+        ("FIVE_M_DIR", "5M Poly AI folder (blank = the built-in one)" if IS_MAC else "5M Poly AI folder (blank = found automatically)", "str", None),
         ("PAPER5_BANKROLL", "5M paper: starting balance ($)", "float", (1, 1_000_000, 50, 2)),
         ("PAPER5_STAKE", "5M amount per call, paper and live ($, includes fee)", "float", (1, 100_000, 5, 2)),
         ("LIVE5_DAILY_LOSS", "5M daily loss stop, paper and live ($)", "float", (1, 100_000, 5, 2)),
@@ -1808,7 +1808,7 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Phone", "No network address found for this PC.")
             return
         body = "\n".join(f"{n}: {u}" for n, u in links)
-        ok, msg = send_push(v["NTFY_SERVER"], v["NTFY_TOPIC"], "15M Poly AI - phone dashboard link",
+        ok, msg = send_push(v["NTFY_SERVER"], v["NTFY_TOPIC"], f"{APP_NAME} - phone dashboard link",
                             body, "iphone", "default", blocking=True, click=links[0][1])
         (QMessageBox.information if ok else QMessageBox.warning)(
             self, "Phone", f"Sent to ntfy topic '{v['NTFY_TOPIC']}'. Tap it on your phone." if ok
@@ -1988,7 +1988,7 @@ class MainWindow(QMainWindow):
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(20, 6, 20, 0)
         hl.setSpacing(6)
-        hl.addWidget(lbl("POLY AI", "brand"))
+        hl.addWidget(lbl("IRONWOOD", "brand"))
         hl.addSpacing(14)
         self.tab_btns = []
         for i, name in enumerate(("15 min", "5 min")):
@@ -2290,7 +2290,7 @@ class MainWindow(QMainWindow):
             log_error(f"phone cache: {exc}")
         self.chart.update_snap(s)
         if self.tray:
-            self.tray.setToolTip(f"15M Poly AI\n{head}  ·  {int(sec_left)//60}:{int(sec_left)%60:02d} left")
+            self.tray.setToolTip(f"{APP_NAME}\n{head}  ·  {int(sec_left)//60}:{int(sec_left)%60:02d} left")
         self.maybe_auto_install(s, sec_left)
 
     # ---------- live trading (follows paper) ----------
