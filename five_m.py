@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 
 import requests
 
+import one_app
+
 MAC_APP = sys.platform == "darwin" and getattr(sys, "frozen", False)     # the 5M bot ships inside the Mac app
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 EXE_NAME = "5M Poly AI.exe"
@@ -36,6 +38,8 @@ def default_dir(data_dir: str) -> str:
 class FiveM:
     def __init__(self, folder: str, on_call=None, on_result=None):
         self.folder = folder
+        self.move_to = None               # our own folder, while the bot still runs from its old one
+        self.moving = False
         self.on_call, self.on_result = on_call, on_result
         self.state: dict = {}
         self.ok = False
@@ -67,7 +71,7 @@ class FiveM:
         return os.path.join(self.folder, EXE_NAME)
 
     def installed(self) -> bool:
-        return MAC_APP or os.path.exists(self.exe()) or os.path.exists(os.path.join(self.folder, "btc5_call_bot.py"))
+        return MAC_APP or one_app.ONE or os.path.exists(self.exe()) or os.path.exists(os.path.join(self.folder, "btc5_call_bot.py"))
 
     # ---- the 5M call log (calls_5m.csv), for paper trading ----
     _settle_cache = (None, [])
@@ -222,7 +226,12 @@ class FiveM:
         """Start the 5M engine hidden (no window). Returns a short status message."""
         if self.ok:
             return "5M engine already running"
-        if MAC_APP:
+        if self.move_to:
+            if self.answers():
+                return "5M engine already running"
+            self.bring_in()                       # if that fails, it runs from its old folder as before
+        ours = MAC_APP or (one_app.ONE and self.move_to is None)
+        if ours:
             try:
                 import mac_support
                 mac_support.install_5m(self.folder)
@@ -234,7 +243,7 @@ class FiveM:
         try:
             log = open(os.path.join(self.folder, "bot_output_5m.log"), "a", buffering=1, encoding="utf-8")
             log.write("\n===== started by 15M Poly AI %s =====\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
-            if MAC_APP:
+            if ours:
                 cmd = [sys.executable, "--engine", "--app"]
             elif os.path.exists(exe):
                 cmd = [exe, "--engine", "--app"]
@@ -244,12 +253,66 @@ class FiveM:
                 cmd = [py, os.path.join(self.folder, "btc5_call_bot.py"), "--app", "--no-browser"]
             else:
                 return f"{EXE_NAME} not found in {self.folder}"
-            env = dict(os.environ, PYTHONIOENCODING="utf-8", POLY5M_DIR=self.folder)
+            base = os.environ
+            if one_app.ONE:
+                import updater
+                base = updater.clean_env()        # it must outlive this copy of the app
+            env = dict(base, PYTHONIOENCODING="utf-8", POLY5M_DIR=self.folder)
             self.started_proc = subprocess.Popen(cmd, cwd=self.folder, stdout=log, stderr=log,
                                                  stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, env=env)
             return "Starting the 5M engine…"
         except OSError as e:
             return f"Couldn't start 5M: {e}"
+
+    def choose_folder(self, data_dir: str, setting: str = "", wait: bool = False):
+        """On Windows and Mac the bot is part of this app. Until its records are in our folder, use the old one."""
+        old = setting or default_dir(data_dir)
+        if not one_app.ONE or wait:               # wait: the app itself is about to move to another folder
+            self.folder, self.move_to = old, None
+            return self
+        own = one_app.own_five_dir(data_dir)
+        if one_app.is_ours(own) or not one_app.has_five(old) or os.path.normcase(old) == os.path.normcase(own):
+            self.folder, self.move_to = own, None
+        else:
+            self.folder, self.move_to = old, own
+        return self
+
+    def answers(self) -> bool:
+        try:
+            return requests.get(self.base() + "/api/debug", timeout=2).ok
+        except Exception:  # noqa: BLE001
+            return False
+
+    def bring_in(self) -> bool:
+        try:
+            one_app.bring_five(self.folder, self.move_to)
+        except OSError as e:
+            self.start_msg = f"Couldn't copy the 5-minute records yet: {e}"
+            return False
+        self.folder, self.move_to = self.move_to, None
+        return True
+
+    def move_in(self) -> str:
+        """At a quiet moment: stop the bot in its old folder, copy its records, start the one inside this app."""
+        self.moving = True
+        try:
+            try:
+                self._sess.get(self.base() + "/api/quit", timeout=3)
+            except Exception:  # noqa: BLE001
+                pass
+            for _ in range(20):
+                time.sleep(1)
+                if not self.answers():
+                    break
+            else:
+                return "The old 5-minute bot is still running; trying again later"
+            time.sleep(2)
+            self.ok, self.inherited = False, False
+            if not self.bring_in():
+                return f"{self.start_msg} {self.launch()}"
+            return "5-minute bot moved into this app. " + self.launch()
+        finally:
+            self.moving = False
 
     def ask(self, path: str, body: dict = None) -> dict:
         """POST and return the bot's full answer: {"ok": ..., "msg": ...}."""
@@ -259,21 +322,25 @@ class FiveM:
             return {"ok": False, "msg": f"The 5-minute bot didn't answer ({type(e).__name__})."}
 
     def update_ready(self, now: float = None) -> str:
-        """The version waiting to be installed, if this is a safe moment to restart the bot, else "".
+        """The version waiting to be installed, if this is a safe moment to restart the bot, else ""."""
+        v = ((self.state or {}).get("update") or {}).get("ready")
+        return v if v and self.quiet(now) else ""
+
+    def quiet(self, now: float = None) -> bool:
+        """A safe moment to restart the bot.
         Safe: early in a round (calls open with 150 s left), nothing called this round, every earlier call
         settled, and no pause after a losing streak (the bot would forget that pause)."""
         now, s = now or time.time(), self.state or {}
-        v = (s.get("update") or {}).get("ready")
         w = (s.get("live") or {}).get("window") or {}
-        if not v or not self.ok or now - self.last_ok > 3 or s.get("open_trade") or s.get("cooldown"):
-            return ""
+        if not self.ok or now - self.last_ok > 3 or s.get("open_trade") or s.get("cooldown"):
+            return False
         left = (w.get("end") or 0) + (-(s.get("clock_offset") or 0.0)) - now
         if not 200 < left < 292:
-            return ""
+            return False
         for c in s.get("calls") or []:
             if c.get("win") is None and now - (c.get("t") or 0) < 1800:
-                return ""
-        return v
+                return False
+        return True
 
     def post(self, path: str, body: dict = None) -> str:
         try:

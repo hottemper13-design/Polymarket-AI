@@ -274,7 +274,7 @@ def cleanup_old_versions() -> None:
             discard(f)
         return
     folder = Path(sys.executable).parent
-    for pattern in (f"{APP_STEM}.old-*.exe", f"{APP_STEM}.new.exe.part", f"{APP_STEM}.new.exe"):
+    for pattern in (f"{APP_STEM}.old-*.exe", f"{Path(sys.executable).stem}.old-*.exe", f"{APP_STEM}.new.exe.part", f"{APP_STEM}.new.exe"):
         for f in folder.glob(pattern):
             try:
                 f.unlink()

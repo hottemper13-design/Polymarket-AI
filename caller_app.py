@@ -22,9 +22,13 @@ IS_MAC = sys.platform == "darwin"
 if IS_MAC:
     import mac_support
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
+else:
+    import one_app
+    one_app.run_engine_if_asked()         # the same on Windows
+    one_app.open_new_home_if_moved()
 
 APP_NAME = "Ironwood"
-APP_VERSION = "2.32.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.33.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -41,6 +45,8 @@ def _self_test():
         for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m", "live_check", "tape_backtest", "look_font", "look_wood", "sounds", "sound_data",
                     "websockets", "httpx", "nacl.signing", "polymarket_us", "btc_engine", "updater"):
             importlib.import_module(mod)
+        if getattr(sys, "frozen", False) and not IS_MAC:
+            assert one_app.mac_support.bot_version(os.path.join(sys._MEIPASS, "five_m_bot", one_app.mac_support.BOT5)) > 0
         if IS_MAC:
             import ssl
             mac_support.fix_certificates()
@@ -93,9 +99,11 @@ import look_wood                                                # noqa: E402
 import sounds                                                   # noqa: E402
 import tape_backtest                                            # noqa: E402
 import five_m                                                   # noqa: E402
+import one_app                                                  # noqa: E402
 
 DATA_DIR = Path(eng.SCRIPT_DIR)
 ERROR_LOG = DATA_DIR / "app_errors.log"
+MOVE_NOW = os.environ.get("IRONWOOD_MOVE_NOW") == "1"      # build test: don't wait for a quiet moment
 
 # ---------------------------------------------------------------- colors (same palette as 5M Poly AI)
 BG = "#0f0b08"
@@ -1623,7 +1631,6 @@ SPEC = {
         ("FIVE_M_ENABLED", "Show the 5-minute market in this app", "bool", None),
         ("FIVE_M_AUTOSTART", "Start the 5M engine automatically if it isn't running", "bool", None),
         ("ALERT_5M", f"Alert on 5M calls (sound, {'Mac' if IS_MAC else 'Windows'}, phone)", "bool", None),
-        ("FIVE_M_DIR", "5M Poly AI folder (blank = the built-in one)" if IS_MAC else "5M Poly AI folder (blank = found automatically)", "str", None),
         ("PAPER5_BANKROLL", "5M paper: starting balance ($)", "float", (1, 1_000_000, 50, 2)),
         ("PAPER5_STAKE", "5M amount per call, paper and live ($, includes fee)", "float", (1, 100_000, 5, 2)),
         ("LIVE5_DAILY_LOSS", "5M daily loss stop, paper and live ($)", "float", (1, 100_000, 5, 2)),
@@ -2070,8 +2077,9 @@ class MainWindow(QMainWindow):
         # ---- 5M Poly AI tab
         if IS_MAC and self.settings.get("FIVE_M_DIR") and not os.path.isabs(self.settings["FIVE_M_DIR"]):
             self.settings["FIVE_M_DIR"] = ""      # a Windows path, from a copied settings.json
-        self.five = five_m.FiveM(self.settings.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR)),
-                                 on_call=self.on_5m_call, on_result=self.on_5m_result)
+        self.five = five_m.FiveM("", on_call=self.on_5m_call, on_result=self.on_5m_result)
+        self.mover = one_app.Mover(DATA_DIR)      # from "Polymarket 15M AI" to "Ironwood", once
+        self.five.choose_folder(str(DATA_DIR), self.settings.get("FIVE_M_DIR") or "", wait=self.mover.needed)
         # 5M reads a cached order book (up to 30s old), so its own prices can't show what would fill.
         # Right away: the instant order book (live_now_5m.csv). Each evening: Polymarket's published trades.
         self.five.follow = live_check.Follow5M(str(DATA_DIR / "live_now_5m.csv"), eng.BOOK_5M)
@@ -2292,6 +2300,7 @@ class MainWindow(QMainWindow):
         if self.tray:
             self.tray.setToolTip(f"{APP_NAME}\n{head}  ·  {int(sec_left)//60}:{int(sec_left)%60:02d} left")
         self.maybe_auto_install(s, sec_left)
+        self.maybe_move_home(s, sec_left)
 
     # ---------- live trading (follows paper) ----------
     def live15(self):
@@ -2409,6 +2418,14 @@ class MainWindow(QMainWindow):
         """Install a waiting 5M update by itself at a quiet moment (at most 3 tries per version, 10 min apart)."""
         if not self.settings.get("AUTO_INSTALL_UPDATES") or eng.HANDED_OVER:
             return
+        if self.five.moving:
+            return
+        if self.five.move_to and self.five.ok and not self.mover.needed and (self.five.quiet() or MOVE_NOW) \
+                and time.time() - getattr(self, "five_moved", 0) > 600:
+            self.five_moved = time.time()
+            self.five.moving = True
+            threading.Thread(target=lambda: eng.log(f"5M: {self.five.move_in()}"), daemon=True).start()
+            return
         v = self.five.update_ready()
         seen, tries, last = getattr(self, "five_upd", ("", 0, 0.0))
         if seen != v:
@@ -2422,6 +2439,8 @@ class MainWindow(QMainWindow):
     def five_tick(self):
         """Auto-start the 5M engine if it isn't running (and again if it stays down)."""
         self.five_update_tick()
+        if self.five.moving:
+            return
         st = self.settings
         if not st.get("FIVE_M_ENABLED", True) or not st.get("FIVE_M_AUTOSTART", True) or self.five.ok:
             return
@@ -2716,9 +2735,6 @@ class MainWindow(QMainWindow):
                 self.events.appendPlainText("Settings saved and applied.")
                 sounds.setup(str(DATA_DIR), fresh.get("SOUND_VOLUME", 70))
                 self.sync_5m_amount(confirm=dlg.confirm5)
-                newdir = fresh.get("FIVE_M_DIR") or five_m.default_dir(str(DATA_DIR))
-                if newdir != self.five.folder:
-                    self.five.folder = newdir
                 if fresh.get("FIVE_M_ENABLED", True):
                     self.five.start()
                 else:
@@ -2822,6 +2838,19 @@ class MainWindow(QMainWindow):
             self.install_when_ready = True
             self.start_update_download()
 
+    def maybe_move_home(self, s, sec_left):
+        """Once: carry on from the Ironwood folder. Same quiet moments as an update; nothing here is deleted."""
+        m = self.mover
+        if m.state == "failed":
+            log_error(f"move to Ironwood: {m.err}")
+            m.state = ""
+        if not m.needed or self.update_path or self.downloading or eng.HANDED_OVER:
+            return
+        if MOVE_NOW or (not s.get("call_dir") and not (self.five.ok and (self.five.state or {}).get("open_trade"))
+                        and eng.EVAL_MAX_SEC_LEFT + 60 < sec_left < 840):
+            if m.go(eng.PRICE_REC.flush):
+                eng.log(f"Moving to {one_app.new_home(DATA_DIR)}")
+
     def maybe_auto_install(self, s, sec_left):
         """Install only when nothing is at stake: no call this round and calls not yet open."""
         if (self.update_path and (self.settings.get("AUTO_INSTALL_UPDATES") or self.install_soon) and not s.get("call_dir")
@@ -2869,6 +2898,8 @@ class MainWindow(QMainWindow):
             self.show_normal()
             return
         eng.HANDED_OVER = True                   # from here on only the new version may place orders
+        if self.mover.state == "opened":
+            one_app.finish_move(DATA_DIR)
         state = {"visible": self.isVisible(), "minimized": self.isMinimized(), "tab": self.stack.currentIndex(),
                  "geometry": bytes(self.saveGeometry().toBase64()).decode(),
                  "engine5": bool(self.five.started_proc or self.five.inherited)}

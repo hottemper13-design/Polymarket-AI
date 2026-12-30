@@ -79,13 +79,21 @@ jobs:
           python caller_app.py --self-test
           if ($LASTEXITCODE -ne 0) { Get-Content (Join-Path $env:TEMP "btc15m_selftest.txt"); throw "self-test failed" }
 
+      - name: Get the 5-minute bot
+        if: steps.ver.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/hottemper13-design/5M-Poly-AI build/five_m
+          python -m py_compile build/five_m/btc5_call_bot.py
+          if ($LASTEXITCODE -ne 0) { throw "5M bot missing or broken" }
+
       - name: Build exe
         if: steps.ver.outputs.build == 'true'
         shell: cmd
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name BTC15mCaller --icon app.ico
-          --add-data app.ico:. --collect-submodules websockets --collect-submodules polymarket_us
-          --collect-all nacl --hidden-import _cffi_backend --hidden-import btc_engine --hidden-import updater --hidden-import phone_server --hidden-import five_m --hidden-import live_check --hidden-import tape_backtest --hidden-import look_font --hidden-import look_wood --hidden-import sounds --hidden-import sound_data
+          --add-data app.ico:. --add-data build/five_m/btc5_call_bot.py:five_m_bot --collect-submodules websockets --collect-all polymarket_us --collect-all httpx --collect-all certifi
+          --collect-all nacl --hidden-import _cffi_backend --hidden-import btc_engine --hidden-import updater --hidden-import phone_server --hidden-import five_m --hidden-import live_check --hidden-import tape_backtest --hidden-import look_font --hidden-import look_wood --hidden-import sounds --hidden-import sound_data --hidden-import one_app --hidden-import mac_support
           --exclude-module tkinter --exclude-module matplotlib --exclude-module PyQt5 --exclude-module PyQt6
           caller_app.py
 
@@ -102,6 +110,11 @@ jobs:
           if (Test-Path $report) { Get-Content $report } else { Write-Host "(no self-test report written)" }
           if ($p.ExitCode -ne 0) { throw "Packaged exe failed its self-test (exit code $($p.ExitCode))" }
           Write-Host "Packaged exe self-test passed"
+
+      - name: Move two old folders into one app, for real
+        if: steps.ver.outputs.build == 'true'
+        shell: pwsh
+        run: ./test_windows_app.ps1
 
       - name: Checksum
         if: steps.ver.outputs.build == 'true'
