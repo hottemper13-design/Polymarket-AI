@@ -140,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.34.0"
+BOT_VERSION = "2.35.0"
 
 
 def _data_dir() -> str:
@@ -396,6 +396,15 @@ def log_exception(where: str) -> None:
             f.write(f"[{utc_str(now())}Z] {where}\n{traceback.format_exc()}\n")
     except Exception:
         pass
+
+
+def cents(v: Optional[float]) -> str:
+    """0.735 -> 73.5¢"""
+    return "--" if v is None else f"{round(v * 100, 1):g}¢"
+
+
+def clock(sec: float) -> str:
+    return f"{int(sec) // 60}:{int(sec) % 60:02d}"
 
 
 def notify(kind: str, title: str, body: str) -> None:
@@ -1130,9 +1139,10 @@ def _evaluate(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
     if not GUI_MODE:
         print("\a", end="", flush=True)  # terminal bell
     notify("call_strong" if kind == "STRONG" else "call_pricedin",
-           f"{'STRONG BUY' if kind == 'STRONG' else 'HIGH-PROB (priced in)'} {direction}",
-           f"P(win) {p_win:.0%}  ask {ask:.2f}  edge {net_edge:+.3f}\n"
-           f"BTC {spot:,.0f} vs strike {rd.strike:,.0f} [{rd.strike_type}]  {int(sec_left)}s left")
+           f"{'STRONG BUY' if kind == 'STRONG' else 'LIKELY'} {direction}",
+           f"Buy at {cents(ask)}. Bot's odds: {p_win:.0%}."
+           + ("" if kind == "STRONG" else " Little value at this price.") + "\n"
+           f"BTC {spot:,.0f}, price to beat {rd.strike:,.0f}. {clock(sec_left)} left.")
 
 
 def heads_up(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
@@ -1169,15 +1179,15 @@ def heads_up(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
     if ask is not None and ask > MAX_ENTRY_PRICE + 1e-9:
         rd.headsup = ""
         return                      # too expensive to be a call: no heads-up
-    when = f"call window opens in {eta}s" if eta > 0 else "call window is OPEN"
-    rd.headsup = (f"{direction} setup forming - P(win) {p:.0%}, BTC ${abs(spot - rd.strike):,.0f} "
-                  f"{'above' if direction == 'UP' else 'below'} strike, {when}"
-                  + (f", {direction} ask {ask:.2f}" if ask is not None else ""))
+    when = f"calls open in {clock(eta)}" if eta > 0 else "calls are open"
+    rd.headsup = (f"{direction} looks likely ({p:.0%}). BTC is ${abs(spot - rd.strike):,.0f} "
+                  f"{'above' if direction == 'UP' else 'below'} the price to beat, and {when}."
+                  + (f" {direction} costs {cents(ask)}." if ask is not None else ""))
     if t - since >= HEADS_UP_STABLE_SEC and direction not in rd.hu_sent:
         rd.hu_sent.add(direction)
         log(f"HEADS-UP: {rd.headsup}")
         notify("headsup", f"Heads-up: {direction} call likely",
-               rd.headsup + f"\n{int(sec_left)//60}:{int(sec_left)%60:02d} left in round")
+               rd.headsup + f"\n{clock(sec_left)} left in the round")
 
 
 def advise(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
@@ -1208,7 +1218,8 @@ def advise(rd: Round, feeds: SpotFeeds, sec_left: float) -> None:
     if verdict != rd.advisor.split(" (")[0] and sec_left <= 60:
         log(f"ADVISOR [{rd.call_dir}]: {new}")
         if verdict == "EXIT EARLY":
-            notify("exit", f"EXIT EARLY - {rd.call_dir} call", new)
+            notify("exit", f"SELL EARLY: {rd.call_dir} call",
+                   f"Bot's odds are down to {p:.0%}." + (f" You could sell at {cents(bid)}." if bid is not None else ""))
     rd.advisor = new
 
 

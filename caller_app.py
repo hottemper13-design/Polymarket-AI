@@ -28,7 +28,7 @@ else:
     one_app.open_new_home_if_moved()
 
 APP_NAME = "Ironwood"
-APP_VERSION = "2.34.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.35.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -75,6 +75,7 @@ if "--self-test" in sys.argv:
 if IS_MAC:
     mac_support.before_imports()
 
+import re                                                       # noqa: E402
 import base64                                                   # noqa: E402
 import json                                                     # noqa: E402
 
@@ -663,7 +664,7 @@ class SideCard(QFrame):
         grid = QGridLayout(self.more)
         grid.setContentsMargins(0, 4, 0, 0)
         grid.setVerticalSpacing(2)
-        for i, k in enumerate(["Model win %", "Best bid", "Taker fee", "Net edge (ask + fee)"]):
+        for i, k in enumerate(["Bot's odds", "Could sell at", "Fee", "Edge after fee"]):
             a = lbl(k, css=f"color:{DIM};font-size:9.5pt;")
             b = lbl("--", css="font-size:9.5pt;")
             b.setAlignment(Qt.AlignmentFlag.AlignRight)
@@ -680,17 +681,17 @@ class SideCard(QFrame):
             for k in self.rows:
                 self.rows[k].setText("--")
             if p is not None:
-                self.rows["Model win %"].setText(f"{p:.1%}")
+                self.rows["Bot's odds"].setText(f"{p:.0%}")
             return
         fee = eng.taker_fee(ask) if fee is None else fee
         net = p - ask - fee
         col = UP
-        self.edge.setText(f"edge {net * 100:+.1f} pts")
+        self.edge.setText(f"edge {signed_cents(net)}")
         self.edge.setStyleSheet(f"color:{col if net > 0 else DIM};")
-        self.rows["Model win %"].setText(f"{p:.1%}")
-        self.rows["Best bid"].setText(fmt(bid, "{:.2f}", "--"))
-        self.rows["Taker fee"].setText(f"{fee:.3f}")
-        self.rows["Net edge (ask + fee)"].setText(f"{net:+.3f}")
+        self.rows["Bot's odds"].setText(f"{p:.0%}")
+        self.rows["Could sell at"].setText(eng.cents(bid))
+        self.rows["Fee"].setText(eng.cents(fee))
+        self.rows["Edge after fee"].setText(signed_cents(net))
 
 
 class PriceChart(QWidget):
@@ -793,6 +794,18 @@ def show_avg(box, target):
 def avg_box():
     b = StatBox("60-sec average")
     b.setToolTip("Polymarket's own average of the last 60 seconds. Its value when the round ends decides the winner.")
+    return b
+
+
+def cushion(z):
+    """1.35 -> '1.4x': how many typical moves (for the time left) away from the price to beat."""
+    return "--" if z is None else f"{abs(z):.1f}× a typical move"
+
+
+def cushion_box():
+    b = StatBox("Cushion")
+    b.setToolTip("How far Bitcoin is from the price to beat, compared with how far it usually moves in the time left.\n"
+                 "Under 1× can easily flip. Over 2× rarely does.")
     return b
 
 
@@ -984,9 +997,8 @@ REASONS = (
 )
 
 
-def plain_reason(raw, details=False):
-    text = next((t for k, t, _ in REASONS if raw.startswith(k)), raw.replace("_", " ").lower().capitalize())
-    return f"{text}  ·  {raw}" if details and raw else text
+def plain_reason(raw):
+    return next((t for k, t, _ in REASONS if raw.startswith(k)), raw.split("(")[0].replace("_", " ").lower().capitalize())
 
 
 def opens_at(emax, sec_left):
@@ -994,12 +1006,44 @@ def opens_at(emax, sec_left):
 
 
 def entry_line(ask, model):
-    return f"Entry {fmt(ask, '${:.2f}')}  ·  model {fmt(model, '{:.0%}')}"
+    return f"Buy at {eng.cents(ask)}  ·  bot's odds {fmt(model, '{:.0%}')}"
+
+
+def call_details(edge, sec_left):
+    left = eng.to_float(sec_left)
+    return f"  ·  edge {signed_cents(edge)}" + (f"  ·  called with {eng.clock(left)} left" if left is not None else "")
+
+
+def signed_cents(v):
+    """What the bot thinks a $1 contract is worth above its price and fee."""
+    return "--" if v is None else ("+" if v >= 0 else "-") + eng.cents(abs(v))
+
+
+PLAN_WORDS = (
+    (r"HOLD TO SETTLEMENT \(cushion (-?[\d.]+) sd\)", r"Hold to the end  ·  cushion \1× a typical move"),
+    (r"EARLY EXIT at TP or bid \(cushion only (-?[\d.]+) sd\)", r"Sell early  ·  cushion only \1× a typical move"),
+    (r"HOLD, exit at bid if cushion < ([\d.]+) sd", r"Hold, but sell if the cushion drops under \1×"),
+    (r"At T-1:00: HOLD if BTC is >= (\$[\d,]+) on our side of the strike \(now ([+-])([\d,]+)\); otherwise EARLY EXIT at TP/bid",
+     r"At 1:00 left: hold if BTC is at least \1 on our side of the price to beat (now \2$\3), otherwise sell"),
+)
+
+
+def plain_advice(raw):
+    """'HOLD TO SETTLEMENT (live p=0.880, bid=0.74)' -> "Hold to the end  ·  odds now 88%  ·  could sell at 74¢"."""
+    for pat, new in PLAN_WORDS:                       # the 5M bot's hold / sell plans
+        if re.match(pat, raw or ""):
+            return re.sub(pat, new, raw)
+    m = re.match(r"(EXIT EARLY|HOLD TO SETTLEMENT) \(live p=([\d.]+), bid=([\d.]+|n/a)", raw or "")
+    if not m:
+        return (raw or "").replace("HOLD TO SETTLEMENT", "Hold to the end").replace("EXIT EARLY", "Sell early")
+    bid = eng.to_float(m[3])
+    return (("Sell early" if m[1] == "EXIT EARLY" else "Hold to the end") + f"  ·  odds now {float(m[2]):.0%}"
+            + (f"  ·  could sell at {eng.cents(bid)}" if bid is not None else ""))
 
 
 def advice(text):
-    col = DOWN if text.upper().startswith(("EXIT", "EARLY EXIT")) else UP
-    text = text.replace("HOLD TO SETTLEMENT", "HOLD to settlement")
+    text = plain_advice(text)
+    col = DOWN if text.upper().startswith(("SELL", "EXIT", "EARLY EXIT")) else UP
     return f"<span style='color:{col};font-weight:700'>{text}</span>" if text else ""
 
 
@@ -1013,9 +1057,9 @@ def five_headline(s, left, details=False):
     if cur:
         sub = entry_line(cur.get("entry"), cur.get("p"))
         if details:
-            sub += f"  ·  edge {fmt(cur.get('edge'), '{:+.3f}')}  ·  called at T-{cur.get('tau', '?')}s"
+            sub += call_details(cur.get("edge"), cur.get("tau"))
         return (f"BUY {cur.get('side')}", UP if cur.get("side") == "UP" else DOWN, sub,
-                (cur.get("plan") or "").replace("At T-1:00:", "At 1:00 left:"), ["pass"] * 5)
+                plain_advice(cur.get("plan") or ""), ["pass"] * 5)
     if left > emax:
         return "WAITING", DIM, opens_at(emax, left), "", ["fail"] + ["wait"] * 4
     if left < emin:
@@ -1030,8 +1074,8 @@ def five_headline(s, left, details=False):
             gates[3] = "pass"
     side = (live.get("verdict") or "").split(" ")[-1]
     if raw.startswith("edge persisting") and side in ("UP", "DOWN"):
-        return f"HEADS-UP {side}", LIVE, plain_reason(raw, details), "", gates
-    return "NO CALL", DIM, plain_reason(raw, details), "", gates
+        return f"HEADS-UP {side}", LIVE, plain_reason(raw), "", gates
+    return "NO CALL", DIM, plain_reason(raw), "", gates
 
 
 def show_time(card, sec_left, w0, w1, emax, emin):
@@ -1110,7 +1154,7 @@ def sides_card(a, b):
 
 def calls_table():
     t = QTableWidget(0, 7)
-    t.setHorizontalHeaderLabels(["TIME", "CALL", "PRICE", "MODEL", "EDGE", "LEFT", "RESULT"])
+    t.setHorizontalHeaderLabels(["TIME", "CALL", "PRICE", "ODDS", "EDGE", "LEFT", "RESULT"])
     t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     t.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     t.verticalHeader().hide()
@@ -1382,7 +1426,7 @@ class FiveMPanel(QWidget):
         left.addWidget(self.banner)
 
         self.t_spot, self.t_ptb, self.t_dist = StatBox("BTC price"), StatBox("Price to beat"), StatBox("Distance")
-        self.t_sig = StatBox("σ 1-min  ·  Z")
+        self.t_sig = cushion_box()
         self.t_avg = avg_box()
         self.hero = hero_card((self.t_spot, self.t_avg, self.t_ptb, self.t_dist, self.t_sig))
         left.addWidget(self.hero)
@@ -1571,8 +1615,7 @@ class FiveMPanel(QWidget):
         self.hero.market.refresh((eng.SNAPSHOT or {}).get("volatility"))
         d = (spot - ptb) if spot and ptb else None
         self.t_dist.set(fmt(d, "{:+,.2f}", "--"), (UP if d >= 0 else DOWN) if d is not None else None)
-        sg = m.get("sigma1")
-        self.t_sig.set(f"${sg * 60 ** 0.5:,.0f}  ·  {m.get('z') or 0:+.2f}" if sg is not None else "--")
+        self.t_sig.set(cushion(m.get("z")))
         t0 = (w.get("start") or 0) - 120
         self.chart.update_snap({"series": [q for q in list(f.prices) if q[0] >= t0], "w_start": w.get("start"),
                                 "w_end": w.get("end"), "strike": ptb, "eval_max": emax, "eval_min": max(60, emin)})
@@ -1598,7 +1641,7 @@ class FiveMPanel(QWidget):
             res = c.get("status") or ""
             vals = [datetime.fromtimestamp(c.get("t", 0)).strftime("%I:%M %p").lstrip("0"), c.get("side", ""),
                     fmt(c.get("entry"), "${:.2f}", "--"), fmt(c.get("p"), "{:.0%}", "--"),
-                    fmt(c.get("edge"), "{:+.3f}", "--"), f"T-{c.get('tau', '')}s",
+                    signed_cents(c.get("edge")), eng.clock(c.get("tau") or 0),
                     "Open" if res == "called" else res]
             for j, val in enumerate(vals):
                 self.tbl.removeCellWidget(i, j)
@@ -1662,7 +1705,7 @@ SPEC = {
         ("HEADS_UP_LEAD_SEC", "Start heads-up watching (seconds before call window)", "int", (0, 600)),
         ("ALERT_STRONG", "Alert on STRONG BUY calls", "bool", None),
         ("ALERT_PRICED_IN", "Alert on priced-in (maker only) calls", "bool", None),
-        ("ALERT_EXIT", "Alert when the advisor says EXIT EARLY", "bool", None),
+        ("ALERT_EXIT", "Alert when it's better to sell early", "bool", None),
         ("ALERT_RESULTS", "Alert with each call's result", "bool", None),
         ("SOUND", "Play a sound on alerts", "bool", None),
         ("SOUND_VOLUME", "Sound volume (%)", "int", (0, 100)),
@@ -2090,7 +2133,7 @@ class MainWindow(QMainWindow):
 
         # ---- the call
         self.box_spot, self.box_ptb, self.box_dist = StatBox("BTC price"), StatBox("Price to beat"), StatBox("Distance")
-        self.box_sig = StatBox("σ 1-min  ·  Z")
+        self.box_sig = cushion_box()
         self.box_avg = avg_box()
         hero = hero_card((self.box_spot, self.box_avg, self.box_ptb, self.box_dist, self.box_sig))
         self.hero = hero
@@ -2254,7 +2297,7 @@ class MainWindow(QMainWindow):
             elif self.five.ok and str(fl.get("reason", "")).startswith("edge persisting"):
                 fv, f5c = "HEADS-UP", LIVE
             s0 = eng.SNAPSHOT or {}
-            v15 = (f"{'STRONG' if s0.get('call_kind') == 'STRONG' else 'HIGH-PROB'} {s0['call_dir']}"
+            v15 = (f"{'STRONG' if s0.get('call_kind') == 'STRONG' else 'LIKELY'} {s0['call_dir']}"
                    if s0.get("call_dir") else ("HEADS-UP" if s0.get("headsup") else ""))
             c15 = (UP if s0.get("call_dir") == "UP" else DOWN) if s0.get("call_dir") else (LIVE if v15 else ACCENT)
             self.style_tabs(v15, c15, fv, f5c)
@@ -2290,13 +2333,12 @@ class MainWindow(QMainWindow):
         cd, kind, call = s.get("call_dir"), s.get("call_kind"), s.get("call") or {}
         if cd:
             col = (UP if cd == "UP" else DOWN) if kind == "STRONG" else WARN
-            head = f"{'STRONG BUY' if kind == 'STRONG' else 'HIGH-PROB'} {cd}"
+            head = f"{'STRONG BUY' if kind == 'STRONG' else 'LIKELY'} {cd}"
             sub = entry_line(call.get("ask_price"), call.get("model_prob"))
             if self.details:
-                sub += (f"  ·  edge {fmt(call.get('net_edge'), '{:+.3f}')}"
-                        f"  ·  called at T-{call.get('seconds_left', '?')}s")
+                sub += call_details(call.get("net_edge"), call.get("seconds_left"))
             if kind != "STRONG":
-                sub += "<br>Already priced in: only worth it with a resting bid below the ask."
+                sub += "<br>Little value at this price. Only worth it if you can get in cheaper."
             extra = advice(s.get("advisor") or "")
         else:
             reason, extra = s.get("skip_reason") or "", ""
@@ -2306,7 +2348,7 @@ class MainWindow(QMainWindow):
             elif reason == "OUTSIDE_TIMING_WINDOW":
                 head, sub = "NO CALL", "Call window closed for this round"
             else:
-                sub = plain_reason(reason, self.details)
+                sub = plain_reason(reason)
             hu = s.get("headsup") or ""
             if hu:
                 head, col, sub = f"HEADS-UP {hu.split()[0]}", LIVE, hu
@@ -2330,9 +2372,7 @@ class MainWindow(QMainWindow):
         self.hero.market.refresh(s.get("volatility"))
         dist = (spot - strike) if (spot and strike) else None
         self.box_dist.set(fmt(dist, "{:+,.2f}", "--"), (UP if dist >= 0 else DOWN) if dist is not None else None)
-        sig = s.get("sigma_1m")
-        self.box_sig.set(f"${sig:,.0f}  ·  {z:+.2f}" if sig is not None and z is not None else
-                         (f"${sig:,.0f}" if sig is not None else "--"))
+        self.box_sig.set(cushion(z))
 
         # sides
         bk = s.get("book") or {}
@@ -2454,9 +2494,9 @@ class MainWindow(QMainWindow):
 
     def on_5m_call(self, c):          # runs on the 5M polling thread
         side, entry = c.get("side", "?"), c.get("entry")
-        title = f"5M CALL {side} @ ${entry:.2f}" if isinstance(entry, (int, float)) else f"5M CALL {side}"
-        body = (f"model {c.get('p', 0):.0%} · edge {c.get('edge', 0) * 100:+.1f}pp · T-{c.get('tau', '?')}s"
-                f"\nTP ${c.get('tp', 0):.2f} / stop ${c.get('sl', 0):.2f}")
+        title = f"5M CALL {side} at {eng.cents(entry)}" if isinstance(entry, (int, float)) else f"5M CALL {side}"
+        body = (f"Bot's odds: {c.get('p', 0):.0%}. Edge {signed_cents(c.get('edge'))}. "
+                f"{eng.clock(c.get('tau') or 0)} left. {plain_advice(c.get('plan') or '')}").strip()
         eng.log(f"5M: {title} | {body.splitlines()[0]}")
         eng.notify("call5m", title, body)
 
@@ -2560,7 +2600,7 @@ class MainWindow(QMainWindow):
             "window": f"window {t(s['w_start'])} – {t(s['w_end'])}" if s.get("w_start") else "",
             "eval_max": s.get("eval_max", 240), "eval_min": s.get("eval_min", 65),
             "verdict": {"head": nice(head), "color": cmap.get(col, "DIM"),
-                        "extra": (s.get("advisor") or "").replace("HOLD TO SETTLEMENT", "HOLD to settlement"),
+                        "extra": plain_advice(s.get("advisor") or ""),
                         "sub": _re.sub(r"<[^>]+>", " ", sub or "").strip()},
             "advisor": s.get("advisor") or "", "p_up": eng.phi(z) if z is not None else None,
             "spot": s.get("spot"), "strike": s.get("strike"), "strike_type": s.get("strike_type"),
@@ -2682,7 +2722,7 @@ class MainWindow(QMainWindow):
             except (ValueError, TypeError):
                 tl = str(ts)[-8:]
             vals = [tl, d, fmt(eng.to_float(a), "${:.2f}", "--"), fmt(eng.to_float(mp), "{:.0%}", "--"),
-                    fmt(eng.to_float(e), "{:+.3f}", "--"), f"T-{sl}s" if sl not in (None, "") else "", res]
+                    signed_cents(eng.to_float(e)), eng.clock(eng.to_float(sl) or 0) if sl not in (None, "") else "", res]
             for j, v in enumerate(vals):
                 self.calls_tbl.removeCellWidget(i, j)
                 if j == 1:
