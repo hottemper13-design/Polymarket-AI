@@ -140,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.33.0"
+BOT_VERSION = "2.34.0"
 
 
 def _data_dir() -> str:
@@ -523,9 +523,58 @@ def parse_kraken(msg: dict) -> Optional[float]:
     return None
 
 
+class Pressure:
+    """Who is pushing the price: Bitcoin bought against sold at market in the last minute, on all three exchanges.
+    For the screen only; calls don't use it."""
+    WINDOW, MIN_BTC = 60, 0.05
+
+    def __init__(self) -> None:
+        self.trades: deque[tuple[float, float]] = deque(maxlen=60_000)      # (time, +BTC bought / -BTC sold)
+
+    def add(self, size: Optional[float], buy: bool) -> None:
+        if size:
+            self.trades.append((now(), size if buy else -size))
+
+    def read(self) -> Optional[dict]:
+        """{"buy": share of buying 0-1, "btc": amount traded}; None when hardly anything traded."""
+        t0 = now() - self.WINDOW
+        while self.trades and self.trades[0][0] < t0:
+            self.trades.popleft()
+        xs = [q for _, q in list(self.trades)]
+        total = sum(abs(q) for q in xs)
+        return {"buy": sum(q for q in xs if q > 0) / total, "btc": total} if total >= self.MIN_BTC else None
+
+
+PRESSURE = Pressure()
+
+
+VOL_LEVELS = ((4.3, "Low"), (7.5, "Normal"), (MAX_SIGMA_1M_BPS, "High"))      # bps per minute; above: no 15M calls
+
+
+def read_volatility(sigma: Optional[float], price: Optional[float]) -> Optional[dict]:
+    """How much Bitcoin typically moves in a minute, and whether that is a lot (VOL_LEVELS: a week of real rounds)."""
+    if not sigma or not price:
+        return None
+    bps = sigma / price * 1e4
+    level = next((name for top, name in VOL_LEVELS if bps < top), "Extreme")
+    return {"usd": sigma, "bps": bps, "level": level}
+
+
+def parse_coinbase_trades(msg: dict) -> None:
+    if msg.get("type") == "match":               # Coinbase names the resting order's side; the buyer/seller is the other
+        PRESSURE.add(to_float(msg.get("size")), msg.get("side") == "sell")
+
+
+def parse_kraken_trades(msg: dict) -> None:
+    if msg.get("channel") == "trade" and msg.get("type") == "update":
+        for d in msg.get("data") or []:
+            PRESSURE.add(to_float(d.get("qty")), d.get("side") == "buy")
+
+
 def parse_bitstamp(msg: dict) -> Optional[float]:
     if msg.get("event") != "trade":
         return None
+    PRESSURE.add(to_float(dget(msg, "data", "amount")), dget(msg, "data", "type") == 0)
     return to_float(dget(msg, "data", "price"))
 
 
@@ -536,6 +585,11 @@ FEEDS_CFG = [
      {"method": "subscribe", "params": {"channel": "ticker", "symbol": ["BTC/USD"]}}, parse_kraken),
     ("bitstamp", "wss://ws.bitstamp.net",
      {"event": "bts:subscribe", "data": {"channel": "live_trades_btcusd"}}, parse_bitstamp),
+    ("coinbase trades", "wss://ws-feed.exchange.coinbase.com",
+     {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["matches"]}, parse_coinbase_trades),
+    ("kraken trades", "wss://ws.kraken.com/v2",
+     {"method": "subscribe", "params": {"channel": "trade", "symbol": ["BTC/USD"], "snapshot": False}},
+     parse_kraken_trades),
 ]
 
 
@@ -1581,6 +1635,8 @@ def build_snapshot(rd: Round, feeds: SpotFeeds, stats: Stats, sec_left: float) -
         "ts": now(), "version": BOT_VERSION, "w_start": rd.w_start, "w_end": rd.w_end,
         "sec_left": sec_left, "slug": rd.slug, "strike": rd.strike, "strike_type": rd.strike_type,
         "spot": spot, "avg60": feeds.rolling60(), "feeds": feeds.sources(),
+        "volatility": read_volatility(compute_sigma_1m(feeds, spot) if spot and feeds.coverage(VOL_LOOKBACK_SEC)
+                                      >= MIN_VOL_SAMPLES_SEC else None, spot),
         "sigma_1m": rd.sigma_1m, "z": rd.z, "p_win": rd.p_win, "signals": rd.signals,
         "book": None if not bk else {"bid": bk.best_bid, "ask": bk.best_ask, "spread": bk.spread,
                                      "imbalance": bk.imbalance, "state": bk.state,

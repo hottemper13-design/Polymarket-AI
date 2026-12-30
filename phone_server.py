@@ -206,7 +206,7 @@ for(const x of ['15','5'])$('p'+x).innerHTML=`
 <div class="card"><div class="top"><div class="verdict" id="v${x}">Connecting</div><div><div class="clock num" id="ck${x}">--:--</div><div class="win" id="w${x}"></div></div></div>
 <div class="sub" id="s${x}"></div><div class="extra" id="a${x}"></div>
 <div class="odds"><i id="ou${x}" style="width:0"></i><i id="od${x}" style="width:0"></i></div><div class="oddl num"><span id="lu${x}">UP --</span><span id="ld${x}">DOWN --</span></div>
-<div class="grid">${kv('sp'+x,'BTC price')}${kv('av'+x,'60-sec average')}${kv('pt'+x,'Price to beat')}${kv('di'+x,'Distance')}${kv('sg'+x,'<span class="g">σ</span> 1-min · Z')}</div><div class="checks" id="g${x}"></div></div>
+<div class="grid">${kv('sp'+x,'BTC price')}${kv('av'+x,'60-sec average')}${kv('pt'+x,'Price to beat')}${kv('di'+x,'Distance')}${kv('vo'+x,'Volatility')}${kv('sg'+x,'<span class="g">σ</span> 1-min · Z')}</div><div class="k" style="margin-top:14px;text-align:center">Pressure, last 60 sec</div><div class="odds" style="height:14px;margin:6px 0"><i id="bu${x}" style="width:0"></i><i id="se${x}" style="width:0"></i></div><div class="oddl num"><span id="lb${x}">BUYERS --</span><span id="ls${x}">SELLERS --</span></div><div class="checks" id="g${x}"></div></div>
 <div class="card sides num"><div id="u${x}"></div><div id="d${x}"></div></div>
 <div class="card" style="padding:12px"><canvas class="chart" id="c${x}"></canvas></div>
 <div class="card"><h2><span>Paper trading</span><span id="pc${x}"></span></h2><div class="grid three" style="margin-top:0;align-items:end">${kv('pb'+x,'Balance',1)}${kv('pp'+x,'Profit / loss')}${kv('pw'+x,'Won / lost')}</div>
@@ -247,6 +247,8 @@ function render(){if(!S||S.error)return;const live=S.live||S.m5?.mode==='LIVE_TR
  const x=cur,m=view(x),v=m.v||{};put('v'+x,v.head||'--',C[v.color]);put('s'+x,(v.sub||'').replace(/T-(\d)/g,'T\u2011$1'));put('a'+x,v.extra||'',/^(EXIT|EARLY EXIT)/i.test(v.extra||'')?C.DOWN:C.UP);
  const u=m.p==null?null:Math.round(m.p*100);$('ou'+x).style.width=(u??0)+'%';$('od'+x).style.width=(u==null?0:100-u)+'%';put('lu'+x,'UP '+(u==null?'--':u+'%'));put('ld'+x,'DOWN '+(u==null?'--':100-u+'%'));
  const d=m.spot&&m.strike?m.spot-m.strike:null;put('sp'+x,f2(m.spot));put('av'+x,f2(m.avg),m.avg&&m.strike?ud(m.avg-m.strike):'');put('pt'+x,f2(m.strike)+(m.strike&&m.est?' est.':''),m.strike&&m.est?C.WARN:'');put('di'+x,d==null?'--':(d>=0?'+':'')+f2(d),ud(d));
+ const vol=S.vol,prs=S.press,b=prs?Math.round(prs.buy*100):null;put('vo'+x,vol?vol.level+' · $'+Math.round(vol.usd)+' / min':'--',vol?{Low:C.LIVE,High:C.WARN,Extreme:C.DOWN}[vol.level]||'':'');
+ $('bu'+x).style.width=(b??0)+'%';$('se'+x).style.width=(b==null?0:100-b)+'%';put('lb'+x,'BUYERS '+(b==null?'--':b+'%'));put('ls'+x,'SELLERS '+(b==null?'--':100-b+'%'));
  put('sg'+x,m.sg==null?'--':'$'+Math.round(m.sg)+(m.z==null?'':' · '+(m.z>=0?'+':'')+m.z.toFixed(2)));
  $('g'+x).innerHTML=['Timing','Volatility','Distance','Signals','Edge'].map((n,i)=>{const s=(m.gates||[])[i],o={pass:['✓',C.UP],fail:['✕',C.DOWN],warn:['!',C.WARN]}[s]||['·',''];return `<span style="color:${o[1]}">${o[0]} ${n}</span>`}).join('');
  side('u'+x,'UP',...m.up);side('d'+x,'DOWN',...m.dn);chart('c'+x,m);

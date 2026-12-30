@@ -28,7 +28,7 @@ else:
     one_app.open_new_home_if_moved()
 
 APP_NAME = "Ironwood"
-APP_VERSION = "2.33.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.34.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -796,6 +796,53 @@ def avg_box():
     return b
 
 
+VOL_COLOR = {"Low": LIVE, "Normal": None, "High": WARN, "Extreme": DOWN}
+
+
+class MarketRow(QWidget):
+    """How wild Bitcoin is and who is pushing it, the same on both tabs."""
+    def __init__(self):
+        super().__init__()
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(16)
+        self.vol = StatBox("Volatility")
+        self.vol.setToolTip("How much Bitcoin typically moves in one minute, from the last 10 minutes.\n"
+                            "Low and High are the calmest and wildest quarter of past rounds. At Extreme the 15-minute bot doesn't call.")
+        h.addWidget(self.vol, 2)
+        side = QWidget()
+        side.setToolTip("Bitcoin bought against sold at market in the last 60 seconds on Coinbase, Kraken and Bitstamp.\n"
+                        "It shows who is pushing now, not where the price will finish.")
+        v = QVBoxLayout(side)
+        v.setContentsMargins(0, 2, 0, 2)
+        v.setSpacing(5)
+        top = QHBoxLayout()
+        self.buy = lbl("", css=f"color:{UP};{HEAD}font-size:17px;")
+        self.sell = lbl("", css=f"color:{DOWN};{HEAD}font-size:17px;")
+        cap = lbl(caps("Pressure, 60 sec"), css=f"color:{DIM};{HEAD}font-size:15px;")
+        top.addWidget(self.buy)
+        top.addStretch()
+        top.addWidget(cap)
+        top.addStretch()
+        top.addWidget(self.sell)
+        v.addLayout(top)
+        self.bar = ProbBar()
+        self.bar.setFixedHeight(12)
+        v.addWidget(self.bar)
+        h.addWidget(side, 3)
+        self.refresh(None)
+
+    def refresh(self, vol):
+        if vol:
+            self.vol.set(f"{caps(vol['level'])}  ·  ${vol['usd']:,.0f} / MIN", VOL_COLOR.get(vol["level"]))
+        else:
+            self.vol.set("--")
+        p = eng.PRESSURE.read()
+        self.bar.set(p["buy"] if p else None)
+        self.buy.setText(f"BUYERS {p['buy']:.0%}" if p else "BUYERS --")
+        self.sell.setText(f"SELLERS {1 - p['buy']:.0%}" if p else "SELLERS --")
+
+
 class Clock(QLabel):
     """Time left, as plain large text. setStyleSheet('color:#hex;') sets the color."""
     def __init__(self):
@@ -1038,6 +1085,8 @@ def hero_card(boxes):
     for b in boxes:
         kv.addWidget(b, 1)
     card.lay.addLayout(kv)
+    card.market = MarketRow()
+    card.lay.addWidget(card.market)
     card.gates = GateRow()
     card.lay.addWidget(card.gates)
     return card
@@ -1519,6 +1568,7 @@ class FiveMPanel(QWidget):
         self.t_spot.set(fmt(spot, "{:,.2f}", "--"))
         self.t_ptb.set(fmt(ptb, "{:,.2f}", "--") + ("  est." if est else ""), WARN if est else None)
         show_avg(self.t_avg, ptb)
+        self.hero.market.refresh((eng.SNAPSHOT or {}).get("volatility"))
         d = (spot - ptb) if spot and ptb else None
         self.t_dist.set(fmt(d, "{:+,.2f}", "--"), (UP if d >= 0 else DOWN) if d is not None else None)
         sg = m.get("sigma1")
@@ -2277,6 +2327,7 @@ class MainWindow(QMainWindow):
         self.box_ptb.set(fmt(strike, "{:,.2f}", "--") + ("" if stype == "OFFICIAL" or not strike else "  est."),
                          WARN if strike and stype != "OFFICIAL" else None)
         show_avg(self.box_avg, strike)
+        self.hero.market.refresh(s.get("volatility"))
         dist = (spot - strike) if (spot and strike) else None
         self.box_dist.set(fmt(dist, "{:+,.2f}", "--"), (UP if dist >= 0 else DOWN) if dist is not None else None)
         sig = s.get("sigma_1m")
@@ -2524,6 +2575,7 @@ class MainWindow(QMainWindow):
             "drivers": s.get("drivers") or {}, "feeds": s.get("feed_list") or [],
             "calls": calls, "events": evs, "m5": self.five_summary(),
             "series": [p for i, p in enumerate(series) if i % 3 == 0 or i == len(series) - 1],
+            "vol": s.get("volatility"), "press": eng.PRESSURE.read(),
             "avg": eng.avg_now(), "avgline": eng.avg_line((s.get("w_start") or 0) - 120)[::-4][::-1],
         }
 
