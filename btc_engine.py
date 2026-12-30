@@ -76,7 +76,7 @@ WINDOW_SEC = 900
 
 # Risk (live mode)
 MAX_RISK_PER_TRADE = 1.00      # USD per trade, fee included. The app sets this to the paper amount.
-MAX_DAILY_LOSS = 10.00         # USD; stop trading for the UTC day after this loss
+MAX_DAILY_LOSS = 10.00         # USD; stop trading until midnight after this loss
 MAX_TRADES_PER_ROUND = 1
 LIVE_STRONG_ONLY = False       # The app sets this to match which calls paper takes.
 LONG_IS_UP = True              # LONG (Yes) instrument = "Up". Flip only if the market is inverted.
@@ -140,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.30.0"
+BOT_VERSION = "2.31.0"
 
 
 def _data_dir() -> str:
@@ -888,12 +888,12 @@ class Stats:
         self.wins = 0
         self.losses = 0
         self.paper_pnl = 0.0
-        self.day = datetime.now(timezone.utc).date()
+        self.day = datetime.now().date()      # this computer's day, like the 5M bot and paper trading
         self.day_pnl = 0.0          # paper
         self.live_day = 0.0         # real trades only, for the daily loss stop
 
     def roll_day(self) -> None:
-        d = datetime.now(timezone.utc).date()
+        d = datetime.now().date()
         if d != self.day:
             self.day, self.day_pnl, self.live_day = d, 0.0, 0.0
 
@@ -1496,7 +1496,7 @@ async def maybe_trade(rd: Round, pm: PolyUS, stats: Stats) -> None:
         rd.trades = MAX_TRADES_PER_ROUND
         return
     stats.roll_day()
-    if stats.live_day <= -MAX_DAILY_LOSS:
+    if live_check.at_limit(stats.live_day, MAX_RISK_PER_TRADE, MAX_DAILY_LOSS):
         log(f"LIVE: daily loss limit hit ({stats.live_day:.2f}) - no new trades today")
         rd.trades = MAX_TRADES_PER_ROUND
         return
@@ -1917,14 +1917,20 @@ def load_history() -> None:
 
 def restore_stats(stats: "Stats") -> None:
     """Carry win/loss and P&L across restarts (and app updates) from the CSV log."""
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today = datetime.now().date()
+
+    def is_today(ts) -> bool:
+        try:
+            return datetime.fromisoformat(str(ts)[:19]).replace(tzinfo=timezone.utc).astimezone().date() == today
+        except ValueError:
+            return False
     for r in HISTORY:
         if r.get("result") in ("WIN", "LOSS"):
             stats.wins += r["result"] == "WIN"
             stats.losses += r["result"] == "LOSS"
             pnl = to_float(r.get("paper_pnl")) or 0.0
             stats.paper_pnl += pnl
-            if str(r.get("timestamp", "")).startswith(today):
+            if is_today(r.get("timestamp", "")):
                 stats.day_pnl += pnl
                 stats.live_day += to_float(r.get("live_pnl")) or 0.0
 

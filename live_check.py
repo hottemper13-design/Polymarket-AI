@@ -57,6 +57,11 @@ def add(out, pnl, won, got, want=None):
     out["partial"] += want is not None and got < want - 0.005
 
 
+def at_limit(day_pnl, amount, limit):
+    """True when the day is done: the limit is reached, or losing one more trade would go past it."""
+    return day_pnl <= -limit + 1e-9 or (day_pnl < 0 and day_pnl - amount < -limit - 0.01)
+
+
 def test_run(trades, stake, daily_loss=None):
     """trades: dicts with ask, won, day, levels ('' = not measured). close: '1' = best estimate."""
     out, day, day_pnl = blank(), None, 0.0
@@ -64,17 +69,18 @@ def test_run(trades, stake, daily_loss=None):
         if not t.get("levels"):
             out["unknown"] += 1
             continue
+        if t.get("day") != day:
+            day, day_pnl = t.get("day"), 0.0
+        if daily_loss is not None and at_limit(day_pnl, stake, daily_loss):      # the daily loss stop
+            continue
         want, got, cost = fill_now(t["levels"], t["ask"], stake)
         pnl = (got if t["won"] else 0.0) - cost
         add(out, pnl, t["won"], got, want)
         out["close"] += t.get("close") == "1"
         out["past"] += bool(t.get("past"))
         out["now"] += not t.get("past")
-        if t.get("day") != day:
-            day, day_pnl = t.get("day"), 0.0
-        if daily_loss is None or day_pnl > -daily_loss:      # with the daily loss stop
-            out["stop_pnl"] += pnl
-            day_pnl += pnl
+        out["stop_pnl"] += pnl
+        day_pnl += pnl
     return out
 
 

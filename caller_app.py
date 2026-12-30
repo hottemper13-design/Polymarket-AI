@@ -24,7 +24,7 @@ if IS_MAC:
     mac_support.run_engine_if_asked()     # this same program also runs the 5M bot, as its own process
 
 APP_NAME = "15M Poly AI"
-APP_VERSION = "2.30.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.31.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -181,11 +181,11 @@ APP_DEFAULTS = {
     "ALERT_HEADSUP": True, "ALERT_STRONG": True, "ALERT_PRICED_IN": True, "ALERT_EXIT": True, "ALERT_RESULTS": False,
     "SOUND": True, "SOUND_VOLUME": 70, "MUTED": False, "CHECK_UPDATES": True, "AUTO_INSTALL_UPDATES": True, "UPDATE_REPO": "",
     "KEEP_IN_TRAY": True, "SHOW_DETAILS": True, "SKIPPED_UPDATE": "",
-    "PAPER_BANKROLL": 100.0, "PAPER_STAKE": 10.0, "PAPER_TAKE": "all calls",
+    "PAPER_BANKROLL": 500.0, "PAPER_STAKE": 10.0, "PAPER_TAKE": "all calls",
     "PAPER_EXITS": "hold to settlement", "PAPER_START": "",
     "PHONE_ENABLED": True, "PHONE_PORT": 8792, "PHONE_TOKEN": "",
     "FIVE_M_ENABLED": True, "FIVE_M_DIR": "", "FIVE_M_AUTOSTART": True, "ALERT_5M": True,
-    "PAPER5_BANKROLL": 100.0, "PAPER5_STAKE": 10.0, "PAPER5_START": "", "LIVE5_DAILY_LOSS": 10.0, "LIVE5_SLIP": 3,
+    "PAPER5_BANKROLL": 500.0, "PAPER5_STAKE": 10.0, "PAPER5_START": "", "LIVE5_DAILY_LOSS": 100.0, "LIVE5_SLIP": 3,
 }
 
 
@@ -217,6 +217,13 @@ def read_settings() -> dict:
     if int(d.get("SETTINGS_REV") or 0) < 5:      # v2.21: no 15-minute calls above 90c (wins too small there)
         d["MAX_ENTRY_PRICE"] = min(float(d.get("MAX_ENTRY_PRICE") or 0.90), 0.90)
         d["SETTINGS_REV"] = 5
+        changed = True
+    if int(d.get("SETTINGS_REV") or 0) < 6:      # v2.31: fresh start for both markets - $500, $10 a trade, $100 a day
+        t = datetime.now(timezone.utc)
+        d.update(PAPER_START=t.strftime("%Y-%m-%d %H:%M:%S"), PAPER5_START=t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 PAPER_BANKROLL=500.0, PAPER5_BANKROLL=500.0, PAPER_STAKE=10.0, PAPER5_STAKE=10.0,
+                 MAX_DAILY_LOSS=100.0, LIVE5_DAILY_LOSS=100.0)
+        d["SETTINGS_REV"] = 6
         changed = True
     if not d.get("PHONE_TOKEN"):
         d["PHONE_TOKEN"] = secrets.token_urlsafe(9)
@@ -341,6 +348,20 @@ def fmt(v, spec="{:,.2f}", none="—"):
 # =============================================================================
 #  PAPER TRADING  (recomputed from the call log, so settings changes apply to all past calls)
 # =============================================================================
+STOPPED = f"<span style='color:{WARN}'>Daily loss stop reached. Paper trading counts again after midnight.</span>"
+
+
+class DayStop:
+    """The daily loss stop: no trade starts if losing it would take the day past the limit."""
+    def __init__(self, limit, amount):
+        self.limit, self.amount, self.day, self.pnl = float(limit or 1e12), amount, None, 0.0
+
+    def hit(self, day):
+        if day != self.day:
+            self.day, self.pnl = day, 0.0
+        return live_check.at_limit(self.pnl, self.amount, self.limit)
+
+
 def paper_results(rows, st, open_call=None, open_bid=None):
     bank = float(st.get("PAPER_BANKROLL") or 100.0)
     stake = float(st.get("PAPER_STAKE") or 10.0)
@@ -349,6 +370,7 @@ def paper_results(rows, st, open_call=None, open_bid=None):
     since = str(st.get("PAPER_START") or "")
     bal, peak, max_dd = bank, bank, 0.0
     equity, trades = [bank], []
+    stop = DayStop(st.get("MAX_DAILY_LOSS"), stake)
     for r in rows:
         if r.get("result") not in ("WIN", "LOSS") or not r.get("direction"):
             continue
@@ -359,6 +381,8 @@ def paper_results(rows, st, open_call=None, open_bid=None):
             continue
         ask = eng.to_float(r.get("ask_price"))
         if not ask or not 0 < ask < 1 or ask > eng.MAX_ENTRY_PRICE + 1e-9:
+            continue
+        if stop.hit(local_day(r.get("timestamp", ""))):
             continue
         spend = min(stake, bal)
         if spend < 1.0:
@@ -377,6 +401,7 @@ def paper_results(rows, st, open_call=None, open_bid=None):
             proceeds = qty * 1.0 if won else 0.0
             how = "settled"
         pnl = proceeds - cost
+        stop.pnl += pnl
         bal += pnl
         peak = max(peak, bal)
         max_dd = max(max_dd, peak - bal)
@@ -392,8 +417,8 @@ def paper_results(rows, st, open_call=None, open_bid=None):
            "n": len(trades), "wins": len(wins), "losses": len(losses),
            "avg_win": sum(wins) / len(wins) if wins else None,
            "avg_loss": sum(losses) / len(losses) if losses else None,
-           "max_dd": max_dd, "equity": equity, "trades": trades, "open": None}
-    if open_call and open_call.get("ask_price") and float(open_call["ask_price"]) <= eng.MAX_ENTRY_PRICE + 1e-9:
+           "max_dd": max_dd, "equity": equity, "trades": trades, "open": None, "stopped": stop.hit(datetime.now().date())}
+    if not out["stopped"] and open_call and open_call.get("ask_price") and float(open_call["ask_price"]) <= eng.MAX_ENTRY_PRICE + 1e-9:
         kind = open_call.get("kind")
         if not (strong_only and kind != "STRONG"):
             ask = float(open_call["ask_price"])
@@ -413,6 +438,7 @@ def paper5_results(settles, st, open_call=None, open_bid=None):
     stake = float(st.get("PAPER5_STAKE") or 10.0)
     since = str(st.get("PAPER5_START") or "")
     bal, peak, max_dd, equity, trades = bank, bank, 0.0, [bank], []
+    stop = DayStop(st.get("LIVE5_DAILY_LOSS"), stake)
     for r in settles:
         if since and str(r.get("ts_utc", "")) < since:
             continue
@@ -420,6 +446,8 @@ def paper5_results(settles, st, open_call=None, open_bid=None):
         pnl1 = eng.to_float(r.get("pnl"))
         q0 = eng.to_float(r.get("qty")) or 1.0
         if not entry or not 0 < entry < 1 or pnl1 is None or q0 <= 0:
+            continue
+        if stop.hit(local_day(r.get("ts_utc", ""))):
             continue
         spend = min(stake, bal)
         if spend < 1.0:
@@ -431,6 +459,7 @@ def paper5_results(settles, st, open_call=None, open_bid=None):
         pnl = qty * ((1.0 if win else 0.0) - entry - eng.taker_fee(entry))       # Polymarket's real fee
         mode = r.get("mode")
         real = (q0, pnl1) if mode == "LIVE_TRADE" else (0.0, 0.0) if mode == "LIVE_SKIPPED" else None
+        stop.pnl += pnl
         bal += pnl
         peak = max(peak, bal)
         max_dd = max(max_dd, peak - bal)
@@ -443,8 +472,8 @@ def paper5_results(settles, st, open_call=None, open_bid=None):
            "n": len(trades), "wins": len(wins), "losses": len(losses),
            "avg_win": sum(wins) / len(wins) if wins else None,
            "avg_loss": sum(losses) / len(losses) if losses else None,
-           "max_dd": max_dd, "equity": equity, "trades": trades, "open": None}
-    if open_call and open_call.get("entry"):
+           "max_dd": max_dd, "equity": equity, "trades": trades, "open": None, "stopped": stop.hit(datetime.now().date())}
+    if not out["stopped"] and open_call and open_call.get("entry"):
         entry = float(open_call["entry"])
         unit = entry + eng.taker_fee(entry)
         qty = int(min(stake, bal) / unit * 100) / 100
@@ -1158,10 +1187,10 @@ def show_live(page, c):
 def live_results(kind, rows, st, is_live, checks=None, tape=None):
     """Live trading's own profit: real trades while live is on, otherwise the test run."""
     if kind == 15:
-        tr = [{**t, "won": t["result_won"]} for t in paper_results(rows, {**st, "PAPER_BANKROLL": 1e9})["trades"]]
+        tr = [{**t, "won": t["result_won"]} for t in paper_results(rows, {**st, "PAPER_BANKROLL": 1e9, "MAX_DAILY_LOSS": None})["trades"]]
         stake = float(st.get("PAPER_STAKE") or 10)
     else:
-        tr = paper5_results(rows, {**st, "PAPER5_BANKROLL": 1e9})["trades"]
+        tr = paper5_results(rows, {**st, "PAPER5_BANKROLL": 1e9, "LIVE5_DAILY_LOSS": None})["trades"]
         for t in tr:
             t.update({k: ((checks or {}).get(t["id"]) or {}).get(k) for k in ("levels", "close", "past")})
         stake = float(st.get("PAPER5_STAKE") or 10)
@@ -1408,7 +1437,9 @@ class FiveMPanel(QWidget):
                 f"<b>Open:</b> <span style='color:{UP if o['dir'] == 'UP' else DOWN};font-weight:700'>{o['dir']}</span> "
                 f"at ${o['ask']:.2f} · now "
                 f"<span style='color:{col}'>{money(o['unreal'])}</span> · {money(o['if_win'])} if it wins")
-        elif not self.win.five.settles():
+        elif r["stopped"]:
+            self.p_open.setText(STOPPED)
+        elif not r["trades"]:
             self.p_open.setText(f"<span style='color:{DIM}'>Each call buys ${float(st.get('PAPER5_STAKE') or 0):,.0f} "
                                 "at the ask plus fee. Change it in Settings → 5M.</span>")
         else:
@@ -1561,7 +1592,7 @@ SPEC = {
     "Trading": [
         ("DRY_RUN", "Dry run - signals only, never trade", "bool", None),
         ("LIVE_EXECUTION", "Live execution - place real orders", "bool", None),
-        ("MAX_DAILY_LOSS", "Daily loss stop, real money only ($)", "float", (1, 100_000, 5, 2)),
+        ("MAX_DAILY_LOSS", "Daily loss stop, paper and live ($)", "float", (1, 100_000, 5, 2)),
         ("LONG_IS_UP", "Yes (long) contract = Up", "bool", None),
     ],
     "Alerts": [
@@ -1595,7 +1626,7 @@ SPEC = {
         ("FIVE_M_DIR", "5M Poly AI folder (blank = the built-in one)" if IS_MAC else "5M Poly AI folder (blank = Documents\\Trading\\5M Poly AI)", "str", None),
         ("PAPER5_BANKROLL", "5M paper: starting balance ($)", "float", (1, 1_000_000, 50, 2)),
         ("PAPER5_STAKE", "5M amount per call, paper and live ($, includes fee)", "float", (1, 100_000, 5, 2)),
-        ("LIVE5_DAILY_LOSS", "5M daily loss stop, real money only ($)", "float", (1, 100_000, 5, 2)),
+        ("LIVE5_DAILY_LOSS", "5M daily loss stop, paper and live ($)", "float", (1, 100_000, 5, 2)),
         ("LIVE5_SLIP", "5M live: may pay up to this much over the call price (cents)", "int", (0, 5)),
     ],
     "App": [
@@ -2328,6 +2359,8 @@ class MainWindow(QMainWindow):
                 f"<b>Open:</b> <span style='color:{UP if o['dir'] == 'UP' else DOWN};font-weight:700'>{o['dir']}</span> "
                 f"at ${o['ask']:.2f} · now "
                 f"<span style='color:{col}'>{money(o['unreal'])}</span> · {money(o['if_win'])} if it wins")
+        elif r["stopped"]:
+            self.p_open.setText(STOPPED)
         else:
             last = r["trades"][-1] if r["trades"] else None
             self.p_open.setText(
