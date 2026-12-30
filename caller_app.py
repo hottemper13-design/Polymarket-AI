@@ -2416,15 +2416,15 @@ class MainWindow(QMainWindow):
 
     def five_update_tick(self):
         """Install a waiting 5M update by itself at a quiet moment (at most 3 tries per version, 10 min apart)."""
-        if not self.settings.get("AUTO_INSTALL_UPDATES") or eng.HANDED_OVER:
-            return
-        if self.five.moving:
+        if eng.HANDED_OVER or self.five.moving:
             return
         if self.five.move_to and self.five.ok and not self.mover.needed and (self.five.quiet() or MOVE_NOW) \
                 and time.time() - getattr(self, "five_moved", 0) > 600:
             self.five_moved = time.time()
             self.five.moving = True
             threading.Thread(target=lambda: eng.log(f"5M: {self.five.move_in()}"), daemon=True).start()
+            return
+        if not self.settings.get("AUTO_INSTALL_UPDATES"):
             return
         v = self.five.update_ready()
         seen, tries, last = getattr(self, "five_upd", ("", 0, 0.0))
