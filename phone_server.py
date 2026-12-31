@@ -177,8 +177,8 @@ clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 
 .row{display:flex;justify-content:space-between;font-size:14px;line-height:1.6}.row span:first-child{color:var(--dim)}.row span:last-child{font-weight:600}
 canvas{display:block;width:100%}.chart{height:200px}.spark{height:58px;margin:12px 0 10px}
 .live2{border-top:2px solid var(--line);margin-top:16px;padding-top:14px}.tag{font:18px/1.2 var(--h);text-transform:uppercase;color:var(--dim)}
-table{width:100%;border-collapse:collapse;font-size:16px;font-weight:600}th{font:16px/1.1 var(--h);text-transform:uppercase;color:var(--dim);background:var(--panel2);text-align:left;padding:7px 6px}
-td{padding:9px 6px;border-top:1px solid var(--line)}th:last-child,td:last-child{text-align:right}
+table{width:100%;border-collapse:collapse;font-size:14px;font-weight:600}th{font:14px/1.1 var(--h);text-transform:uppercase;color:var(--dim);background:var(--panel2);text-align:left;padding:7px 4px}
+td{padding:9px 4px;border-top:1px solid var(--line)}td:first-child{white-space:nowrap}th:last-child,td:last-child{text-align:right}
 .b{font:21px/1.1 var(--h);text-transform:uppercase}.note{color:var(--dim);font-size:14px}
 summary{list-style:none;color:var(--text);font:22px/1.1 var(--h);text-transform:uppercase;display:flex;justify-content:space-between;padding:2px 0}summary span{color:var(--dim);font-size:17px}
 summary::-webkit-details-marker{display:none}
@@ -236,6 +236,7 @@ function chart(id,m){const [g,w,h]=cv(id),sr=m.series||[];if(!sr.length||!m.w0){
 function spark(id,e){const [g,w,h]=cv(id);if(!e||e.length<2){g.fillStyle=C.DIM;g.textAlign='center';g.fillText('Balance chart appears after the first settled call',w/2,h/2);return}
  let lo=Math.min(...e),hi=Math.max(...e);if(hi-lo<1e-9){hi++;lo--}const X=i=>2+i/(e.length-1)*(w-4),Y=v=>4+(hi-v)/(hi-lo)*(h-8);
  g.strokeStyle='#94774a';g.setLineDash([4,4]);line(g,[[0,Y(e[0])],[w,Y(e[0])]]);g.setLineDash([]);g.strokeStyle=e[e.length-1]>=e[0]?C.UP:C.DOWN;g.lineWidth=3;g.lineJoin='bevel';line(g,e.map((v,i)=>[X(i),Y(v)]))}
+const sm=v=>v==null?'--':(v>=0?'+':'-')+'$'+Math.abs(v).toFixed(2);
 const ct=v=>v==null?'--':+(v*100).toFixed(1)+'¢';
 function side(id,n,ask,bid,p,fee){const ok=ask!=null&&p!=null;if(ok&&fee==null)fee=.11*ask*(1-ask);const e=ok?p-ask-fee:null,r=(k,v)=>`<div class="row"><span>${k}</span><span>${v}</span></div>`;
  $(id).innerHTML=`<div class="sh" style="color:${C[n]}">${n}<b>${ask==null?'--':'$'+ask.toFixed(2)}</b></div><div class="edge" style="color:${e>0?C.UP:''}">${e==null?'&nbsp;':'edge '+(e>=0?'+':'-')+ct(Math.abs(e))}</div>`+r("Bot's odds",p==null?'--':Math.round(p*100)+'%')+r('Could sell at',ct(bid))+r('Fee',ct(fee))}
@@ -258,8 +259,8 @@ function render(){if(!S||S.error)return;const live=S.live||S.m5?.mode==='LIVE_TR
  const Q=P.live||{n:0},qn=Q.n>0;put('cc'+x,Q.balance==null?'--':'$'+f2(Q.balance));put('ca'+x,qn?money(Q.pnl):'--',qn?ud(Q.pnl):'');put('cb'+x,qn?Q.wins+' / '+Q.losses:'--');put('cd'+x,qn?Q.missed:'--');put('ct'+x,Q.real?'Real money':'Test run',Q.real?C.DOWN:'');put('cn'+x,Q.note||'');
  const o=P.open;$('po'+x).innerHTML=o?`<b>Open:</b> <b style="color:${C[o.dir]}">${esc(o.dir)}</b> at $${o.ask.toFixed(2)} · now <span style="color:${ud(o.unreal)}">${money(o.unreal)}</span> · ${money(o.if_win)} if it wins`:'';
  const K2=m.cmp;$('cx'+x).style.display=K2?'':'none';if(K2){put('cz'+x,K2.note);$('cy'+x).innerHTML='<table><tr><th></th><th>Won / lost</th><th>Expected</th><th>Profit</th></tr>'+K2.rules.map(r=>`<tr><td>${r.key==='old'?'Old':'New'}</td><td>${r.wins} / ${r.losses}</td><td>${r.n?r.expected.toFixed(0)+' / '+(r.n-r.expected).toFixed(0):'--'}</td><td style="color:${r.n?ud(r.paper):''}">${r.n?money(r.paper):'--'}</td></tr>`).join('')+'</table>'}
- const cs=m.calls||[];$('cl'+x).innerHTML=cs.length?'<table><tr><th>Time</th><th>Call</th><th>Price</th><th>Odds</th><th>Result</th></tr>'+cs.map(c=>{const r=c.result==='WIN'?['Win',C.UP]:c.result==='LOSS'?['Loss',C.DOWN]:c.result==='No result'?['--','']:['Open',C.LIVE];
-  return `<tr><td>${esc(c.time)}</td><td class="b" style="color:${C[c.dir]||''}">${esc(c.dir)}</td><td>${c.ask==null||c.ask===''?'--':'$'+(+c.ask).toFixed(2)}</td><td>${c.p==null||c.p===''?'--':Math.round(c.p*100)+'%'}</td><td class="b" style="color:${r[1]}">${r[0]}</td></tr>`}).join('')+'</table>':'<div class="note">No calls yet</div>';
+ const cs=m.calls||[];$('cl'+x).innerHTML=cs.length?'<table><tr><th>Time</th><th>Call</th><th>Price</th><th>Odds</th><th>Result</th><th>Profit</th></tr>'+cs.map(c=>{const r=c.result==='WIN'?['Win',C.UP]:c.result==='LOSS'?['Loss',C.DOWN]:c.result==='No result'?['--','']:['Open',C.LIVE];
+  return `<tr><td>${esc(c.time)}</td><td class="b" style="color:${C[c.dir]||''}">${esc(c.dir)}</td><td>${c.ask==null||c.ask===''?'--':'$'+(+c.ask).toFixed(2)}</td><td>${c.p==null||c.p===''?'--':Math.round(c.p*100)+'%'}</td><td class="b" style="color:${r[1]}">${r[0]}</td><td class="b" style="color:${c.pnl==null?'':c.pnl>=0?C.UP:C.DOWN}">${sm(c.pnl)}${'real' in c?`<div style="font-size:12px;color:${c.real==null?C.DIM:c.real>=0?C.UP:C.DOWN}">real ${c.real==null?'not filled':sm(c.real)}</div>`:''}</td></tr>`}).join('')+'</table>':'<div class="note">No calls yet</div>';
  if($('dt'+x).open)$('l'+x).innerHTML=(m.events||[]).slice().reverse().map(e=>`<div><span>${esc(e.t)}</span> <b style="font-weight:400;color:${C[e.c]||C.TEXT}">${esc(e.x)}</b></div>`).join('')}
 function tick(){const on=Date.now()-lastOk<6000;$('conn').textContent=on?'Connected':lastOk?'Reconnecting…':'Connecting…';$('conn').style.color=on?'':C.WARN;if(!S||S.error)return;
  const m=view(cur);if(!m||!m.end)return;const l=Math.max(0,m.end-Date.now()/1000-offset),open=l>=m.emin&&l<=m.emax;put('ck'+cur,Math.floor(l/60)+':'+String(Math.floor(l%60)).padStart(2,'0'),open?C.LIVE:l<=60?C.WARN:'');$('w'+cur).textContent=(m.win||'')+(open?' · calls open':'')}

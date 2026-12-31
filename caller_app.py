@@ -28,7 +28,7 @@ else:
     one_app.open_new_home_if_moved()
 
 APP_NAME = "Ironwood"
-APP_VERSION = "2.35.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.36.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -491,6 +491,38 @@ def paper5_results(settles, st, open_call=None, open_bid=None):
             out["open"] = {"dir": open_call.get("side"), "qty": qty, "ask": entry, "cost": qty * unit,
                            "mark": mark, "unreal": qty * mark - qty * unit, "if_win": qty * 1.0 - qty * unit}
     return out
+
+
+def signed_money(x):
+    return "--" if x is None else f"{'+' if x >= 0 else '-'}${abs(x):,.2f}"
+
+
+def paper_profits(result):
+    """Profit of every call the paper balance counts, by call: the column adds up to the balance."""
+    return {t.get("id") or t["t"]: t["pnl"] for t in (result or {}).get("trades") or []}
+
+
+def real_profits(kind, rows):
+    """Real-money profit by call. 0 contracts filled -> None (the order went in but nothing was bought)."""
+    if kind == 15:
+        return {r.get("timestamp"): (eng.to_float(r.get("live_pnl")) or 0.0) if eng.to_float(r.get("live_qty")) else None
+                for r in rows if r.get("live_sent") == "1" and r.get("result") in ("WIN", "LOSS")}
+    return {r.get("call_id"): eng.to_float(r.get("pnl")) if r.get("mode") == "LIVE_TRADE" else None
+            for r in rows if r.get("mode") in ("LIVE_TRADE", "LIVE_SKIPPED")}
+
+
+def fill_profit(table, i, key, settled, paper, real):
+    """The PROFIT cell (paper) and, once real orders exist, the REAL cell."""
+    pnl = paper.get(key)
+    cells = [(7, signed_money(pnl), pnl, "" if pnl is not None or not settled else
+              "Not counted: before your last reset, after a daily loss stop, or outside your paper settings.")]
+    r = real.get(key)
+    cells.append((8, signed_money(r) if r is not None else "Not filled" if key in real else "--", r, ""))
+    for j, text, v, tip in cells:
+        it = QTableWidgetItem(text)
+        it.setForeground(QBrush(QColor(DIM if v is None else UP if v >= 0 else DOWN)))
+        it.setToolTip(tip)
+        table.setItem(i, j, it)
 
 
 # =============================================================================
@@ -1153,8 +1185,11 @@ def sides_card(a, b):
 
 
 def calls_table():
-    t = QTableWidget(0, 7)
-    t.setHorizontalHeaderLabels(["TIME", "CALL", "PRICE", "ODDS", "EDGE", "LEFT", "RESULT"])
+    t = QTableWidget(0, 9)
+    t.setHorizontalHeaderLabels(["TIME", "CALL", "PRICE", "ODDS", "EDGE", "LEFT", "RESULT", "PROFIT", "REAL"])
+    t.setColumnHidden(8, True)                    # shown once there are real orders
+    t.horizontalHeaderItem(7).setToolTip("Paper profit at your amount per trade, after the fee")
+    t.horizontalHeaderItem(8).setToolTip("Profit on the real order")
     t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     t.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     t.verticalHeader().hide()
@@ -1173,7 +1208,7 @@ def empty_calls(t):
     it = QTableWidgetItem("No calls yet. A call only comes when every check passes.")
     it.setForeground(QBrush(QColor(DIM)))
     t.setItem(0, 0, it)
-    t.setSpan(0, 0, 1, 7)
+    t.setSpan(0, 0, 1, 9)
 
 
 def simple_columns(table, details):
@@ -1623,20 +1658,22 @@ class FiveMPanel(QWidget):
         for box, x in ((self.s_up, sides.get("UP") or {}), (self.s_down, sides.get("DOWN") or {})):
             box.set(x.get("ask"), x.get("bid"), x.get("p"), x.get("fee"))
         self.cmp.show_result(s.get("compare"))
-        self.fill_calls(f.recent_calls())
         self.fill_log(s.get("events") or [])
         try:
             self.refresh_paper(s, calls, w.get("slug"), sides)
         except Exception as exc:  # noqa: BLE001
             log_error(f"5M paper: {exc}")
+        self.fill_calls(f.recent_calls())          # after the paper balance, whose profits it lists
 
     def fill_calls(self, calls):
-        sig = tuple((c.get("id"), c.get("status")) for c in calls)
+        paper, real = paper_profits(getattr(self, "last", None)), real_profits(5, self.win.five.settles())
+        sig = tuple((c.get("id"), c.get("status"), paper.get(c.get("id")), real.get(c.get("id"))) for c in calls)
         if sig == self.calls_sig:
             return
         self.calls_sig = sig
         self.tbl.clearSpans()
         self.tbl.setRowCount(len(calls))
+        self.tbl.setColumnHidden(8, not any(c.get("id") in real for c in calls))
         for i, c in enumerate(calls):
             res = c.get("status") or ""
             vals = [datetime.fromtimestamp(c.get("t", 0)).strftime("%I:%M %p").lstrip("0"), c.get("side", ""),
@@ -1656,6 +1693,7 @@ class FiveMPanel(QWidget):
                     self.tbl.setCellWidget(i, j, pill(nice(val), rc))
                 else:
                     self.tbl.setItem(i, j, QTableWidgetItem(str(val)))
+            fill_profit(self.tbl, i, c.get("id"), res != "called", paper, real)
 
         if not calls:
             empty_calls(self.tbl)
@@ -1990,7 +2028,7 @@ class HistoryDialog(QDialog):
         top.addWidget(openb)
         lay.addLayout(top)
         self.table = QTableWidget(0, len(self.COLS))
-        self.table.setHorizontalHeaderLabels([c.replace("_", " ") for c in self.COLS])
+        self.table.setHorizontalHeaderLabels(["profit" if c == "paper_pnl" else c.replace("_", " ") for c in self.COLS])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -1999,15 +2037,21 @@ class HistoryDialog(QDialog):
 
     def fill(self):
         hist = list(eng.HISTORY)
+        st = self.parent().settings
+        paper = paper_profits(paper5_results(self.five.settles(), st) if self.five else paper_results(hist, st))
         if self.five:
             hist = [{**{k: q.get(v, "") for k, v in self.COLS5.items()},
-                     "result": "WIN" if str(q.get("win")) == "1" else "LOSS"} for q in self.five.settles()[-500:]]
+                     "result": "WIN" if str(q.get("win")) == "1" else "LOSS", "id": q.get("call_id")} for q in self.five.settles()[-500:]]
         rows = [r for r in reversed(hist)
                 if not self.only_calls.isChecked() or r.get("direction")]
         self.table.setRowCount(len(rows))
         for i, r in enumerate(rows):
             for j, c in enumerate(self.COLS):
                 it = QTableWidgetItem(str(r.get(c, "")))
+                if c == "paper_pnl":
+                    v = paper.get(r.get("id") or r.get("timestamp"))
+                    it = QTableWidgetItem(signed_money(v) if r.get("direction") else "")
+                    it.setForeground(QBrush(QColor(DIM if v is None else MINT if v >= 0 else PINK)))
                 if c == "result":
                     if r.get(c) == "WIN":
                         it.setForeground(QBrush(QColor(MINT)))
@@ -2381,8 +2425,8 @@ class MainWindow(QMainWindow):
         self.side_down.set(round(1 - bid, 4) if bid is not None else None,
                            round(1 - ask, 4) if ask is not None else None,
                            (1 - p_up) if p_up is not None else None)
-        self.refresh_calls(s)
         self.refresh_paper(s)
+        self.refresh_calls(s)                      # after the paper balance, whose profits it lists
         try:
             self.update_phone_cache(s, head, col, sub)
         except Exception as exc:  # noqa: BLE001
@@ -2583,6 +2627,7 @@ class MainWindow(QMainWindow):
             evs.append({"t": ts.strip("[").replace("Z", "")[-8:], "x": text, "c": ck})
         t = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
         calls = []
+        paper, real = paper_profits(getattr(self, "last_paper", None)), real_profits(15, list(eng.HISTORY))
         for r in [r for r in eng.HISTORY if r.get("direction")][-12:][::-1]:
             try:
                 tl = t(datetime.strptime(r.get("timestamp", ""), "%Y-%m-%d %H:%M:%S")
@@ -2591,7 +2636,8 @@ class MainWindow(QMainWindow):
                 tl = r.get("timestamp", "")[-8:]
             calls.append({"time": tl, "dir": r.get("direction"), "ask": r.get("ask_price"),
                           "p": eng.to_float(r.get("model_prob")),
-                          "result": r.get("result") or "pending", "pnl": eng.to_float(r.get("paper_pnl"))})
+                          "result": r.get("result") or "pending", "pnl": paper.get(r.get("timestamp")),
+                          **({"real": real[r.get("timestamp")]} if r.get("timestamp") in real else {})})
         pr = getattr(self, "last_paper", None) or {}
         st = self.settings
         self.phone_cache = {
@@ -2649,6 +2695,7 @@ class MainWindow(QMainWindow):
             live5 = live_results(5, f.settles(), self.settings, self.live5(), self.live5_checks(), self.tape5)
         except Exception:  # noqa: BLE001
             pr, live5 = {}, None
+        paper, real = paper_profits(pr), real_profits(5, f.settles())
         tt = lambda x: datetime.fromtimestamp(x).strftime("%I:%M %p").lstrip("0")
         cfg = s.get("settings") or {}
         side = lambda k: {x: (sides.get(k) or {}).get(x) for x in ("ask", "bid", "edge", "p", "fee", "persist")}
@@ -2688,7 +2735,8 @@ class MainWindow(QMainWindow):
                                   "live": "ACCENT"}.get(e.get("kind"), "")} for e in (s.get("events") or [])[-20:]],
                 "calls": [{"time": tt(c.get("t", 0)), "dir": c.get("side"), "ask": c.get("entry"),
                            "p": c.get("p"), "edge": c.get("edge"), "tau": c.get("tau"),
-                           "result": str(c.get("status") or "").split(" (")[0], "pnl": c.get("pnl")}
+                           "result": str(c.get("status") or "").split(" (")[0], "pnl": paper.get(c.get("id")),
+                           **({"real": real[c.get("id")]} if c.get("id") in real else {})}
                           for c in f.recent_calls(12)]}
 
     def reset_paper(self):
@@ -2701,7 +2749,9 @@ class MainWindow(QMainWindow):
     def refresh_calls(self, s):
         rows = [r for r in eng.HISTORY if r.get("direction")][-30:]
         cur = s.get("call") if s.get("call_dir") else None
-        sig = (len(rows), rows[-1].get("timestamp") if rows else None, bool(cur))
+        paper, real = paper_profits(getattr(self, "last_paper", None)), real_profits(15, rows)
+        sig = (len(rows), rows[-1].get("timestamp") if rows else None, bool(cur),
+               tuple((r.get("result"), paper.get(r.get("timestamp")), real.get(r.get("timestamp"))) for r in rows))
         if sig == self.calls_sig:
             return
         self.calls_sig = sig
@@ -2714,6 +2764,7 @@ class MainWindow(QMainWindow):
                           r.get("net_edge"), r.get("seconds_left"), r.get("result") or "pending"))
         self.calls_tbl.clearSpans()
         self.calls_tbl.setRowCount(len(items))
+        self.calls_tbl.setColumnHidden(8, not real)
         for i, (ts, d, a, mp, e, sl, res) in enumerate(items):
             tl = ""
             try:
@@ -2734,6 +2785,7 @@ class MainWindow(QMainWindow):
                     self.calls_tbl.setCellWidget(i, j, pill(nice(v), rc))
                 else:
                     self.calls_tbl.setItem(i, j, QTableWidgetItem(str(v)))
+            fill_profit(self.calls_tbl, i, ts, res in ("WIN", "LOSS"), paper, real)
         if not items:
             empty_calls(self.calls_tbl)
 
