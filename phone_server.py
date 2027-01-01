@@ -19,7 +19,7 @@ import look_wood
 
 def local_addresses():
     """(tailscale_ips, lan_ips) for this PC."""
-    ips = set()
+    ips, main = set(), ""
     try:
         if sys.platform == "darwin":        # looking up its own name can hang a Mac for a minute
             from PySide6.QtNetwork import QAbstractSocket, QNetworkInterface
@@ -34,12 +34,13 @@ def local_addresses():
     try:                                    # primary LAN address
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
-        ips.add(s.getsockname()[0])
+        main = s.getsockname()[0]
+        ips.add(main)
         s.close()
     except OSError:
         pass
     ts, lan = [], []
-    for ip in sorted(ips):
+    for ip in sorted(ips, key=lambda x: (x != main, x)):   # the address really in use before virtual adapters
         a, b = (int(x) for x in ip.split(".")[:2])
         if a == 100 and 64 <= b <= 127:
             ts.append(ip)

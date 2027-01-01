@@ -140,7 +140,7 @@ OFFICIAL_SETTLEMENT_WAIT_SEC = 600 # wait up to 10 min for official settlement b
 
 LOG_DIR = ""                       # "" = this script's folder
 
-BOT_VERSION = "2.36.0"
+BOT_VERSION = "2.37.0"
 
 
 def _data_dir() -> str:

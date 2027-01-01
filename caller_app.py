@@ -28,7 +28,7 @@ else:
     one_app.open_new_home_if_moved()
 
 APP_NAME = "Ironwood"
-APP_VERSION = "2.36.0"                    # stamped from the git tag by the release build
+APP_VERSION = "2.37.0"                    # stamped from the git tag by the release build
 UPDATE_REPO_DEFAULT = "hottemper13-design/Polymarket-AI"
 UPDATE_CHECK_MINUTES = 30
 
@@ -42,7 +42,7 @@ def _self_test():
     try:
         import importlib
         os.environ["BTC_CALLER_DATA_DIR"] = tempfile.mkdtemp(prefix="btc15m_selftest_")
-        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "phone_server", "five_m", "live_check", "tape_backtest", "look_font", "look_wood", "sounds", "sound_data",
+        for mod in ("PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtNetwork", "requests", "segno", "phone_server", "five_m", "live_check", "tape_backtest", "look_font", "look_wood", "sounds", "sound_data",
                     "websockets", "httpx", "nacl.signing", "polymarket_us", "btc_engine", "updater"):
             importlib.import_module(mod)
         if getattr(sys, "frozen", False) and not IS_MAC:
@@ -93,6 +93,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,  # n
 
 import btc_engine as eng                                        # noqa: E402
 import updater as upd                                           # noqa: E402
+import segno                                                    # noqa: E402
 import phone_server as phone                                    # noqa: E402
 import live_check                                               # noqa: E402
 import look_font                                                # noqa: E402
@@ -543,6 +544,20 @@ def nice(text):
     words = [w if w in ("UP", "DOWN") else w.lower() for w in str(text).split()]
     out = " ".join(words)
     return out[:1].upper() + out[1:]
+
+
+def qr_pixmap(text, box=6):
+    """A QR code for `text`: black on white with the blank border cameras need."""
+    rows = [list(r) for r in segno.make(text, error="m", micro=False).matrix_iter(border=4)]
+    pm = QPixmap(len(rows) * box, len(rows) * box)
+    pm.fill(QColor("#ffffff"))
+    p = QPainter(pm)
+    for y, row in enumerate(rows):
+        for x, dark in enumerate(row):
+            if dark:
+                p.fillRect(x * box, y * box, box, box, QColor("#000000"))
+    p.end()
+    return pm
 
 
 class Wood(QWidget):
@@ -1781,11 +1796,11 @@ class SettingsDialog(QDialog):
     def __init__(self, parent, settings: dict):
         super().__init__(parent)
         self.setWindowTitle(f"{APP_NAME} - Settings")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(600)
         self.settings = dict(settings)
         self.widgets = {}
         lay = QVBoxLayout(self)
-        tabs = QTabWidget()
+        tabs = self.tabs = QTabWidget()
         for tab, rows in SPEC.items():
             w = QWidget()
             form = QFormLayout(w)
@@ -1843,6 +1858,7 @@ class SettingsDialog(QDialog):
                 form.addRow(test)
             if tab == "Phone":
                 links = self.parent().phone_links() if self.parent() else []
+                self.add_phone_code(form, links)
                 txt = ("<br>".join(f"<b>{n}:</b> <a style='color:{LIVE}' href='{u}'>{u}</a>" for n, u in links)
                        or "No network address found.")
                 ll = QLabel(txt)
@@ -1851,9 +1867,8 @@ class SettingsDialog(QDialog):
                 ll.setWordWrap(True)
                 form.addRow(ll)
                 how = QLabel("<b>From work (anywhere):</b> install free <b>Tailscale</b> on this computer and your phone "
-                             "and sign in to the same account on both. Then use the Tailscale link.<br>"
-                             "<b>At home on Wi-Fi:</b> the Wi-Fi link works without Tailscale.<br>"
-                             "Keep the link private: its key is what lets a device see the page. "
+                             "and sign in to the same account on both. Then use the Tailscale code or link.<br>"
+                             "Keep the code and link private: anyone who has them and can reach this computer can see the page. "
                              + ("If your Mac asks to allow incoming connections, choose <b>Allow</b>." if IS_MAC else
                                 "If Windows asks to allow network access, choose <b>Private networks</b>."))
                 how.setWordWrap(True)
@@ -1863,7 +1878,7 @@ class SettingsDialog(QDialog):
                 send.clicked.connect(self.send_phone_link)
                 form.addRow(send)
                 copyb = QPushButton("Copy link")
-                copyb.clicked.connect(lambda: QApplication.clipboard().setText(links[0][1]) if links else None)
+                copyb.clicked.connect(lambda: QApplication.clipboard().setText(self.qr_pick.currentData()) if links else None)
                 form.addRow(copyb)
             if tab == "5M" and self.parent():
                 panel = self.parent().five_panel
@@ -1938,6 +1953,48 @@ class SettingsDialog(QDialog):
             else:
                 out[key] = ed.text().strip()
         return out
+
+    def showEvent(self, e):
+        """Tall enough for the longest tab: wrapped text and the QR code would overlap otherwise."""
+        super().showEvent(e)
+        pages = [self.tabs.widget(i) for i in range(self.tabs.count())]
+        width = self.tabs.width() - 4
+        need = max(p.layout().totalHeightForWidth(width) if p.layout().hasHeightForWidth() else p.sizeHint().height()
+                   for p in pages)
+        extra = self.height() - self.tabs.currentWidget().height()
+        room = self.screen().availableGeometry().height() - 40
+        self.setMinimumHeight(min(need + extra, room))
+
+    def add_phone_code(self, form, links):
+        """The QR code to point the phone's camera at, with a choice when there is more than one link."""
+        self.qr_pick, self.qr, self.qr_note = QComboBox(), QLabel(), lbl("", wrap=True)
+        for name, url in links:
+            self.qr_pick.addItem(name, url)
+        self.qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.qr_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        def show():
+            url = self.qr_pick.currentData()
+            on = bool(url and self.parent() and self.parent().phone)
+            self.qr.setVisible(on)
+            if not on:
+                self.qr_note.setText("No network address found. Connect this computer to your network, then open Settings again." if not url
+                                     else "Turn on the phone dashboard above and save. Then open Settings again for the code.")
+                return
+            pm = qr_pixmap(url, 5 if QApplication.primaryScreen().availableGeometry().height() > 760 else 4)
+            self.qr.setPixmap(pm)
+            self.qr.setMinimumSize(pm.size())                # never cut off: a clipped code can't be read
+            self.qr_note.setText("<b>Point your phone's camera at the code and tap the link.</b><br>" +
+                                 ("Your phone needs Tailscale on, signed in to the same account as this computer."
+                                  if "Tailscale" in self.qr_pick.currentText() else
+                                  "Your phone must be on the same Wi-Fi as this computer."))
+        self.qr_pick.currentIndexChanged.connect(lambda _: show())
+        self.qr_pick.setMinimumWidth(180)
+        if len(links) > 1:
+            form.addRow("Connect by", self.qr_pick)
+        form.addRow(self.qr)
+        form.addRow(self.qr_note)
+        show()
 
     def send_phone_link(self):
         v = self.values()
